@@ -12,8 +12,17 @@ import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import {
+  Bell,
+  LayoutDashboard,
+  PawPrint,
+  Settings,
+  type LucideIcon,
+} from "lucide-react";
 import "./App.css";
 import petIdle from "../src-tauri/resources/character/idle/Front_Idle_01.png";
+import chickIdle from "../src-tauri/resources/character-2/idle/Idle 1.png";
+import horizontalLogo from "../src-tauri/resources/branding/horizontal-logo.png";
 
 type PetOverlayPayload = {
   revision: number;
@@ -650,7 +659,11 @@ function PetOverlay() {
 }
 
 // ─── Main Dashboard ──────────────────────────────────────────────────────────
-type NavPage = "dashboard" | "calendar" | "reminders" | "settings";
+type NavPage =
+  | "dashboard"
+  | "reminders"
+  | "characters"
+  | "settings";
 
 type Reminder = {
   id: string;
@@ -822,6 +835,21 @@ const BUILTIN_CHARACTER: CharacterPack = {
     { id: "run-right", name: "Run right", kind: "runRight", frameCount: 1 },
   ],
   totalFrames: 3,
+};
+
+const BUILTIN_CHICK_CHARACTER: CharacterPack = {
+  id: "builtin-chick",
+  name: "Chick",
+  isBuiltin: true,
+  isReady: true,
+  previewDataUrl: chickIdle,
+  animations: [
+    { id: "idle", name: "Idle", kind: "idle", frameCount: 8 },
+    { id: "run-left", name: "Run left", kind: "runLeft", frameCount: 4 },
+    { id: "run-right", name: "Run right", kind: "runRight", frameCount: 4 },
+    { id: "hover", name: "Hover", kind: "hover", frameCount: 6 },
+  ],
+  totalFrames: 22,
 };
 
 function nextRunLabel(reminder: Reminder) {
@@ -1691,6 +1719,7 @@ function AppUpdateTool() {
 }
 
 function SettingsPage({
+  view,
   petSize,
   bubbleCustomization,
   soundEnabled,
@@ -1714,6 +1743,7 @@ function SettingsPage({
   onCharacterSelect,
   onCharacterDelete,
 }: {
+  view: "settings" | "characters";
   petSize: number;
   bubbleCustomization: BubbleCustomization;
   soundEnabled: boolean;
@@ -1984,14 +2014,16 @@ function SettingsPage({
 
   return (
     <div className="settings-page">
-      {characterAnimationPreview && (
+      {view === "characters" && characterAnimationPreview && (
         <AnimationPreview
           name={characterAnimationPreview.name}
           frames={characterAnimationPreview.frames}
           onClose={() => setCharacterAnimationPreview(null)}
         />
       )}
-      <section className="pet-size-tool">
+      {view === "settings" && (
+        <>
+          <section className="pet-size-tool">
         <div className="reminder-section-heading">
           <div>
             <h2>Pet size</h2>
@@ -2381,9 +2413,13 @@ function SettingsPage({
         </div>
       </section>
 
-      <AppUpdateTool />
+          <AppUpdateTool />
+        </>
+      )}
 
-      <section className="character-library-tool">
+      {view === "characters" && (
+        <>
+          <section className="character-library-tool">
         <div className="character-library-heading">
           <div>
             <h2>Character library</h2>
@@ -2883,6 +2919,8 @@ function SettingsPage({
           </section>
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -2905,6 +2943,7 @@ function Dashboard() {
   );
   const [characters, setCharacters] = useState<CharacterPack[]>([
     BUILTIN_CHARACTER,
+    BUILTIN_CHICK_CHARACTER,
   ]);
   const [characterBusy, setCharacterBusy] = useState(false);
   const [characterError, setCharacterError] = useState("");
@@ -2957,20 +2996,19 @@ function Dashboard() {
 
   const navItems: {
     id: NavPage;
-    icon: string;
+    icon: LucideIcon;
     label: string;
     badge?: string;
-    soon?: boolean;
   }[] = [
-    { id: "dashboard", icon: "⚡", label: "Dashboard" },
-    { id: "calendar", icon: "📅", label: "Calendar", soon: true },
+    { id: "dashboard", icon: LayoutDashboard, label: "Dashboard" },
     {
       id: "reminders",
-      icon: "🔔",
+      icon: Bell,
       label: "Reminders",
       badge: activeReminderCount ? String(activeReminderCount) : undefined,
     },
-    { id: "settings", icon: "⚙️", label: "Settings" },
+    { id: "characters", icon: PawPrint, label: "Characters" },
+    { id: "settings", icon: Settings, label: "Settings" },
   ];
 
   const placeholderEvents = [
@@ -3243,43 +3281,26 @@ function Dashboard() {
       {/* Sidebar */}
       <aside className="sidebar">
         <div className="sidebar-logo">
-          <div className="logo-icon">🐑</div>
-          <div>
-            <div className="logo-text">Baalert</div>
-            <div className="logo-sub">CALENDAR ALERTS</div>
-          </div>
+          <img src={horizontalLogo} alt="Baalert" />
         </div>
 
         <span className="nav-section-label">Main</span>
 
-        {navItems.map((item) => (
+        {navItems.map(({ icon: Icon, ...item }) => (
           <div
             key={item.id}
             className={`nav-item ${activePage === item.id ? "active" : ""}`}
             onClick={() => setActivePage(item.id)}
           >
-            <span className="nav-icon">{item.icon}</span>
+            <span className="nav-icon" aria-hidden="true">
+              <Icon size={18} strokeWidth={2.5} />
+            </span>
             {item.label}
-            {item.badge && !item.soon && (
+            {item.badge && (
               <span className="nav-badge">{item.badge}</span>
             )}
-            {item.soon && <span className="nav-soon">soon</span>}
           </div>
         ))}
-
-        <span className="nav-section-label" style={{ marginTop: 8 }}>
-          System
-        </span>
-        <div className="nav-item">
-          <span className="nav-icon">📊</span>
-          Activity
-          <span className="nav-soon">soon</span>
-        </div>
-        <div className="nav-item">
-          <span className="nav-icon">🔒</span>
-          Privacy
-          <span className="nav-soon">soon</span>
-        </div>
       </aside>
 
       {/* Main */}
@@ -3289,8 +3310,8 @@ function Dashboard() {
           <div>
             <div className="topbar-title">
               {activePage === "dashboard" && "Dashboard"}
-              {activePage === "calendar" && "Calendar"}
               {activePage === "reminders" && "Reminders"}
+              {activePage === "characters" && "Characters"}
               {activePage === "settings" && "Settings"}
             </div>
             <div className="topbar-subtitle">
@@ -3500,8 +3521,9 @@ function Dashboard() {
             />
           )}
 
-          {activePage === "settings" && (
+          {(activePage === "settings" || activePage === "characters") && (
             <SettingsPage
+              view={activePage === "characters" ? "characters" : "settings"}
               petSize={petSize}
               bubbleCustomization={bubbleCustomization}
               soundEnabled={soundEnabled}
@@ -3527,46 +3549,6 @@ function Dashboard() {
             />
           )}
 
-          {/* Other pages placeholder */}
-          {activePage !== "dashboard" &&
-            activePage !== "reminders" &&
-            activePage !== "settings" && (
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                height: "60vh",
-                gap: 12,
-                color: "var(--text-muted)",
-              }}
-            >
-              <div style={{ fontSize: 48, opacity: 0.3 }}>
-                {activePage === "calendar" && "📅"}
-              </div>
-              <div
-                style={{
-                  fontSize: 16,
-                  fontWeight: 600,
-                  color: "var(--text-secondary)",
-                }}
-              >
-                {activePage.charAt(0).toUpperCase() + activePage.slice(1)} —
-                Coming Soon
-              </div>
-              <div
-                style={{
-                  fontSize: 13,
-                  textAlign: "center",
-                  maxWidth: 300,
-                }}
-              >
-                This section is under construction. Head back to Dashboard to
-                manage your desktop pet.
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

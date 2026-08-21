@@ -70,7 +70,12 @@ const DEFAULT_PET_SIZE: u32 = 152;
 const MIN_PET_SIZE: u32 = 96;
 const MAX_PET_SIZE: u32 = 224;
 const BUILTIN_CHARACTER_ID: &str = "builtin-baalert";
+const SECOND_BUILTIN_CHARACTER_ID: &str = "builtin-chick";
 const LEGACY_BUILTIN_CHARACTER_ID: &str = "builtin-flyingsheep";
+const BUILTIN_CHARACTERS: &[(&str, &str, &str)] = &[
+    (BUILTIN_CHARACTER_ID, "Baalert", "character"),
+    (SECOND_BUILTIN_CHARACTER_ID, "Chick", "character-2"),
+];
 const MAX_CHARACTER_FILES: usize = 500;
 const MAX_CHARACTER_BYTES: usize = 40 * 1024 * 1024;
 const MAX_SOUND_BYTES: usize = 8 * 1024 * 1024;
@@ -157,6 +162,17 @@ fn apply_bubble_text_behavior(message: String, mode: &str, limit: u16) -> String
 
 fn default_character_id() -> String {
     BUILTIN_CHARACTER_ID.to_string()
+}
+
+fn builtin_character_definition(id: &str) -> Option<(&'static str, &'static str)> {
+    BUILTIN_CHARACTERS
+        .iter()
+        .find(|(character_id, _, _)| *character_id == id)
+        .map(|(_, name, directory)| (*name, *directory))
+}
+
+fn is_builtin_character_id(id: &str) -> bool {
+    builtin_character_definition(id).is_some()
 }
 
 fn default_reminder_animation() -> String {
@@ -827,15 +843,15 @@ fn resolve_active_character_root(app: &AppHandle) -> Result<PathBuf, String> {
         .lock()
         .map(|settings| settings.active_character_id.clone())
         .unwrap_or_else(|_| default_character_id());
-    let imported_root = characters_directory(app)?.join(&active_character_id);
-
-    if active_character_id != BUILTIN_CHARACTER_ID
-        && imported_root.is_dir()
-        && character_is_ready(&imported_root)
-    {
-        Ok(imported_root)
+    if is_builtin_character_id(&active_character_id) {
+        resolve_builtin_character_root(app, &active_character_id)
     } else {
-        resolve_builtin_character_root(app)
+        let imported_root = characters_directory(app)?.join(&active_character_id);
+        if imported_root.is_dir() && character_is_ready(&imported_root) {
+            Ok(imported_root)
+        } else {
+            resolve_builtin_character_root(app, BUILTIN_CHARACTER_ID)
+        }
     }
 }
 
@@ -850,8 +866,8 @@ fn get_animation_preview_frames(
             if !is_safe_character_id(&character_id) {
                 return Err("Invalid character identifier".to_string());
             }
-            if character_id == BUILTIN_CHARACTER_ID {
-                resolve_builtin_character_root(&app)?
+            if is_builtin_character_id(&character_id) {
+                resolve_builtin_character_root(&app, &character_id)?
             } else {
                 let root = characters_directory(&app)?.join(character_id);
                 if !root.is_dir() {
@@ -863,12 +879,7 @@ fn get_animation_preview_frames(
         None => resolve_active_character_root(&app)?,
     };
     let animation_id = normalize_reminder_animation(&animation_id);
-    let directory = match animation_id.as_str() {
-        "idle" => root.join("idle"),
-        "run-left" => root.join("run-left"),
-        "run-right" => root.join("run-right"),
-        custom => root.join(custom),
-    };
+    let directory = resolve_animation_directory(&root, &animation_id)?;
     let frames = collect_png_frames(&directory)?;
 
     frames
@@ -884,7 +895,8 @@ fn get_animation_preview_frames(
 }
 
 fn animation_data_urls(root: &Path, animation_id: &str) -> Result<Vec<String>, String> {
-    let frames = collect_png_frames(&root.join(animation_id)).unwrap_or_default();
+    let directory = resolve_animation_directory(root, animation_id)?;
+    let frames = collect_png_frames(&directory).unwrap_or_default();
     frames
         .into_iter()
         .map(|frame| {
@@ -928,26 +940,28 @@ fn get_pet_overlay_frames(
     }
 }
 
-fn resolve_builtin_character_root(app: &AppHandle) -> Result<PathBuf, String> {
+fn resolve_builtin_character_root(app: &AppHandle, character_id: &str) -> Result<PathBuf, String> {
+    let (_, resource_directory) = builtin_character_definition(character_id)
+        .ok_or_else(|| "Built-in character not found".to_string())?;
     let mut candidates = Vec::new();
 
     if let Ok(resource_dir) = app.path().resource_dir() {
-        candidates.push(resource_dir.join("character"));
-        candidates.push(resource_dir.join("resources").join("character"));
+        candidates.push(resource_dir.join(resource_directory));
+        candidates.push(resource_dir.join("resources").join(resource_directory));
     }
 
     candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
-            .join("character"),
+            .join(resource_directory),
     );
-    candidates.push(PathBuf::from("src-tauri/resources/character"));
-    candidates.push(PathBuf::from("resources/character"));
+    candidates.push(PathBuf::from("src-tauri/resources").join(resource_directory));
+    candidates.push(PathBuf::from("resources").join(resource_directory));
 
     candidates
         .into_iter()
         .find(|path| path.is_dir())
-        .ok_or_else(|| "Built-in character frames were not found".to_string())
+        .ok_or_else(|| format!("Built-in character '{character_id}' frames were not found"))
 }
 
 fn normalize_animation_key(value: &str) -> String {
@@ -1004,6 +1018,61 @@ fn classify_animation(value: &str) -> Result<(String, String), String> {
             "Animation folder '{value}' needs a specific animation name"
         )),
         _ => Ok((format!("custom/{key}"), title_from_slug(&key))),
+    }
+}
+
+fn custom_animation_directories(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut animations = Vec::new();
+    let custom_root = root.join("custom");
+
+    if custom_root.is_dir() {
+        for directory in fs::read_dir(&custom_root)
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+        {
+            let Some(name) = directory.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let (id, _) = classify_animation(&format!("custom/{name}"))?;
+            animations.push((id, directory));
+        }
+    }
+
+    for directory in fs::read_dir(root)
+        .map_err(|error| error.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+    {
+        let Some(name) = directory.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let (id, _) = match classify_animation(name) {
+            Ok(animation) => animation,
+            Err(_) => continue,
+        };
+        if !id.starts_with("custom/")
+            || animations.iter().any(|(existing_id, _)| existing_id == &id)
+        {
+            continue;
+        }
+        animations.push((id, directory));
+    }
+
+    animations.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(animations)
+}
+
+fn resolve_animation_directory(root: &Path, animation_id: &str) -> Result<PathBuf, String> {
+    match animation_id {
+        "idle" | "run-left" | "run-right" | "hover" => Ok(root.join(animation_id)),
+        custom => custom_animation_directories(root)?
+            .into_iter()
+            .find(|(id, _)| id == custom)
+            .map(|(_, directory)| directory)
+            .ok_or_else(|| format!("Animation '{custom}' was not found")),
     }
 }
 
@@ -1129,38 +1198,25 @@ fn character_pack_from_root(
         });
     }
 
-    let custom_root = root.join("custom");
     let mut first_custom_preview = None;
-    if custom_root.is_dir() {
-        let mut custom_directories = fs::read_dir(&custom_root)
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect::<Vec<_>>();
-        custom_directories.sort();
-
-        for directory in custom_directories {
-            let frame_count = animation_frame_count(&directory);
-            if frame_count == 0 {
-                continue;
-            }
-            let slug = directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("custom");
-            if first_custom_preview.is_none() {
-                first_custom_preview = collect_png_frames(&directory)
-                    .ok()
-                    .and_then(|frames| frames.into_iter().next());
-            }
-            animations.push(CharacterAnimationSummary {
-                id: format!("custom/{slug}"),
-                name: title_from_slug(slug),
-                kind: "custom".to_string(),
-                frame_count,
-            });
+    for (id, directory) in custom_animation_directories(root)? {
+        let frame_count = animation_frame_count(&directory);
+        if frame_count == 0 {
+            continue;
         }
+        let slug = id.trim_start_matches("custom/");
+        if first_custom_preview.is_none() {
+            first_custom_preview = collect_png_frames(&directory)
+                .ok()
+                .and_then(|frames| frames.into_iter().next());
+        }
+        let name = title_from_slug(slug);
+        animations.push(CharacterAnimationSummary {
+            id,
+            name,
+            kind: "custom".to_string(),
+            frame_count,
+        });
     }
 
     let total_frames = animations
@@ -1204,13 +1260,16 @@ fn load_character_manifest(root: &Path) -> Result<CharacterManifest, String> {
 
 #[tauri::command]
 fn list_characters(app: AppHandle) -> Result<Vec<CharacterPack>, String> {
-    let builtin_root = resolve_builtin_character_root(&app)?;
-    let mut characters = vec![character_pack_from_root(
-        &builtin_root,
-        BUILTIN_CHARACTER_ID.to_string(),
-        "Baalert".to_string(),
-        true,
-    )?];
+    let mut characters = Vec::new();
+    for &(id, name, _) in BUILTIN_CHARACTERS {
+        let root = resolve_builtin_character_root(&app, id)?;
+        characters.push(character_pack_from_root(
+            &root,
+            id.to_string(),
+            name.to_string(),
+            true,
+        )?);
+    }
     let characters_root = characters_directory(&app)?;
     fs::create_dir_all(&characters_root).map_err(|error| error.to_string())?;
 
@@ -1260,7 +1319,7 @@ fn add_character_animation(
     animation: String,
     files: Vec<CharacterAnimationImportFile>,
 ) -> Result<CharacterPack, String> {
-    if !is_safe_character_id(&character_id) || character_id == BUILTIN_CHARACTER_ID {
+    if !is_safe_character_id(&character_id) || is_builtin_character_id(&character_id) {
         return Err("Animations can only be added to a local character".to_string());
     }
     if files.is_empty() {
@@ -1344,7 +1403,7 @@ fn delete_character_animation(
     character_id: String,
     animation_id: String,
 ) -> Result<PetSettings, String> {
-    if !is_safe_character_id(&character_id) || character_id == BUILTIN_CHARACTER_ID {
+    if !is_safe_character_id(&character_id) || is_builtin_character_id(&character_id) {
         return Err("Animations can only be deleted from a local character".to_string());
     }
 
@@ -1470,8 +1529,8 @@ fn set_active_character(
     if !is_safe_character_id(&character_id) {
         return Err("Invalid character identifier".to_string());
     }
-    let character_root = if character_id == BUILTIN_CHARACTER_ID {
-        resolve_builtin_character_root(&app)?
+    let character_root = if is_builtin_character_id(&character_id) {
+        resolve_builtin_character_root(&app, &character_id)?
     } else {
         characters_directory(&app)?.join(&character_id)
     };
@@ -1503,7 +1562,7 @@ fn delete_character(
     if !is_safe_character_id(&character_id) {
         return Err("Invalid character identifier".to_string());
     }
-    if character_id == BUILTIN_CHARACTER_ID {
+    if is_builtin_character_id(&character_id) {
         return Err("The built-in character cannot be deleted".to_string());
     }
     let character_root = characters_directory(&app)?.join(&character_id);
@@ -2293,7 +2352,7 @@ fn play_native_sound(app: &AppHandle, sound_cue_id: &str, volume: u8) -> Result<
                 AnyClass::get("NSData").ok_or_else(|| "NSData not found".to_string())?;
             let data: *mut AnyObject = msg_send![
                 data_class,
-                dataWithBytes: bytes.as_ptr(),
+                dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(),
                 length: bytes.len()
             ];
             let sound_class =
@@ -2496,26 +2555,13 @@ fn sanitize_message(message: String) -> String {
 fn resolve_character_frames(app: &AppHandle) -> Result<CharacterFramePaths, String> {
     let root = resolve_active_character_root(app)?;
 
-    let custom_root = root.join("custom");
-    let mut custom = if custom_root.is_dir() {
-        let mut directories = fs::read_dir(custom_root)
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect::<Vec<_>>();
-        directories.sort();
-        directories
-            .into_iter()
-            .filter_map(|directory| {
-                let slug = directory.file_name()?.to_str()?.to_string();
-                let frames = collect_png_frames(&directory).ok()?;
-                Some((format!("custom/{slug}"), frames))
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let mut custom = custom_animation_directories(&root)?
+        .into_iter()
+        .filter_map(|(id, directory)| {
+            let frames = collect_png_frames(&directory).ok()?;
+            Some((id, frames))
+        })
+        .collect::<Vec<_>>();
     custom.retain(|(_, frames)| !frames.is_empty());
 
     let mut idle = collect_png_frames(&root.join("idle")).unwrap_or_default();
@@ -3657,6 +3703,36 @@ mod tests {
         assert_eq!(animation.0, "custom/happy-dance");
         assert_eq!(animation.1, "Happy Dance");
         assert_eq!(classify_animation("custom/idle").unwrap().0, "custom/idle");
+    }
+
+    #[test]
+    fn recognizes_all_builtin_characters() {
+        assert!(is_builtin_character_id(BUILTIN_CHARACTER_ID));
+        assert!(is_builtin_character_id(SECOND_BUILTIN_CHARACTER_ID));
+        assert!(!is_builtin_character_id("custom-character"));
+    }
+
+    #[test]
+    fn discovers_top_level_custom_animation_folders() {
+        let root = std::env::temp_dir().join(format!(
+            "baalert-builtin-custom-animation-{}",
+            current_time_millis()
+        ));
+        fs::create_dir_all(root.join("Angry")).unwrap();
+        fs::write(
+            root.join("Angry").join("0000.png"),
+            [137, 80, 78, 71, 13, 10, 26, 10],
+        )
+        .unwrap();
+
+        let animations = custom_animation_directories(&root).unwrap();
+        assert_eq!(animations.len(), 1);
+        assert_eq!(animations[0].0, "custom/angry");
+        assert_eq!(
+            resolve_animation_directory(&root, "custom/angry").unwrap(),
+            root.join("Angry")
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
