@@ -1,6 +1,6 @@
 [package]
 name = "baalert"
-version = "0.2.0"
+version = "0.2.1"
 description = "A desktop pet that delivers animated reminders"
 authors = ["you"]
 edition = "2021"
@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "unstable"] }
 tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }

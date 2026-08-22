@@ -3635,9 +3635,22 @@ fn is_pet_visible(app: AppHandle) -> Result<bool, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window, event| {
+            if cfg!(target_os = "windows") && window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    if let Some(pet_window) = window.app_handle().get_webview_window("pet") {
+                        let _ = pet_window.close();
+                    }
+                }
+            }
+        })
         .setup(|app| {
             let repository =
                 create_reminder_repository(app.handle()).map_err(std::io::Error::other)?;

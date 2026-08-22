@@ -331,6 +331,7 @@ textarea:focus-visible,
 .pet-size-tool,
 .bubble-style-tool,
 .sound-settings-tool,
+.startup-settings-tool,
 .app-update-tool {
   border: var(--border);
   border-radius: 6px;
@@ -1515,6 +1516,21 @@ textarea:focus-visible,
   padding: 19px;
   background: var(--white);
   border-top: 12px solid var(--purple);
+}
+
+.startup-settings-tool {
+  grid-column: 1 / -1;
+  padding: 19px;
+  background: var(--white);
+  border-top: 12px solid var(--lime);
+}
+
+.startup-settings-heading {
+  align-items: center;
+}
+
+.startup-settings-tool .reminder-error {
+  margin-top: 14px;
 }
 
 .sound-settings-heading {

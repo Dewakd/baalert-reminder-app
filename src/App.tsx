@@ -9,6 +9,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  disable as disableAutostart,
+  enable as enableAutostart,
+  isEnabled as isAutostartEnabled,
+} from "@tauri-apps/plugin-autostart";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -1727,6 +1732,9 @@ function SettingsPage({
   soundCues,
   soundBusy,
   soundError,
+  openOnStartup,
+  startupBusy,
+  startupError,
   characters,
   activeCharacterId,
   characterBusy,
@@ -1737,6 +1745,7 @@ function SettingsPage({
   onSoundSettingsChange,
   onSoundImport,
   onSoundDelete,
+  onOpenOnStartupChange,
   onCharacterCreate,
   onCharacterAnimationAdd,
   onCharacterAnimationDelete,
@@ -1751,6 +1760,9 @@ function SettingsPage({
   soundCues: SoundCue[];
   soundBusy: boolean;
   soundError: string;
+  openOnStartup: boolean;
+  startupBusy: boolean;
+  startupError: string;
   characters: CharacterPack[];
   activeCharacterId: string;
   characterBusy: boolean;
@@ -1763,6 +1775,7 @@ function SettingsPage({
   onSoundSettingsChange: (enabled: boolean, volume: number) => Promise<void>;
   onSoundImport: (sound: SoundCueImport) => Promise<void>;
   onSoundDelete: (soundCueId: string) => Promise<void>;
+  onOpenOnStartupChange: (enabled: boolean) => Promise<void>;
   onCharacterCreate: (name: string) => Promise<void>;
   onCharacterAnimationAdd: (
     characterId: string,
@@ -2413,6 +2426,35 @@ function SettingsPage({
         </div>
       </section>
 
+          <section className="startup-settings-tool">
+            <div className="reminder-section-heading startup-settings-heading">
+              <div>
+                <h2>Open on startup</h2>
+                <p>Launch Baalert automatically when you sign in.</p>
+              </div>
+              <div className="toggle-wrapper">
+                <span className={`toggle-label ${openOnStartup ? "on" : ""}`}>
+                  {startupBusy ? "..." : openOnStartup ? "ON" : "OFF"}
+                </span>
+                <label className="toggle" title="Toggle launch at startup">
+                  <input
+                    type="checkbox"
+                    checked={openOnStartup}
+                    disabled={startupBusy}
+                    onChange={(event) =>
+                      void onOpenOnStartupChange(event.target.checked)
+                    }
+                  />
+                  <span className="toggle-track" />
+                  <span className="toggle-thumb" />
+                </label>
+              </div>
+            </div>
+            {startupError && (
+              <div className="reminder-error">{startupError}</div>
+            )}
+          </section>
+
           <AppUpdateTool />
         </>
       )}
@@ -2938,6 +2980,9 @@ function Dashboard() {
   const [soundCues, setSoundCues] = useState<SoundCue[]>(BUILTIN_SOUND_CUES);
   const [soundBusy, setSoundBusy] = useState(false);
   const [soundError, setSoundError] = useState("");
+  const [openOnStartup, setOpenOnStartup] = useState(false);
+  const [startupBusy, setStartupBusy] = useState(false);
+  const [startupError, setStartupError] = useState("");
   const [activeCharacterId, setActiveCharacterId] = useState(
     "builtin-baalert",
   );
@@ -2985,6 +3030,24 @@ function Dashboard() {
       void loadDashboardState();
     }, 15_000);
     return () => window.clearInterval(refreshTimer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadAutostartState() {
+      try {
+        const enabled = await isAutostartEnabled();
+        if (!cancelled) setOpenOnStartup(enabled);
+      } catch (reason) {
+        if (!cancelled) setStartupError(String(reason));
+      }
+    }
+
+    void loadAutostartState();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const activeReminderCount = dashboardReminders.filter(
@@ -3114,6 +3177,23 @@ function Dashboard() {
       setSoundVolume(settings.soundVolume);
     } catch (reason) {
       setSoundError(String(reason));
+    }
+  }
+
+  async function handleOpenOnStartupChange(enabled: boolean) {
+    setStartupBusy(true);
+    setStartupError("");
+    try {
+      if (enabled) {
+        await enableAutostart();
+      } else {
+        await disableAutostart();
+      }
+      setOpenOnStartup(await isAutostartEnabled());
+    } catch (reason) {
+      setStartupError(String(reason));
+    } finally {
+      setStartupBusy(false);
     }
   }
 
@@ -3486,25 +3566,6 @@ function Dashboard() {
                   </div>
                 </div>
 
-                {/* Background service */}
-                <div className="placeholder-card">
-                  <h3>
-                    <span>⚙️</span> Background Service
-                    <span className="coming-soon-badge">Coming Soon</span>
-                  </h3>
-                  <p>
-                    Run Baalert in the background even when the app is
-                    minimized.
-                  </p>
-                  <div className="placeholder-body">
-                    <span className="ph-icon">🖥️</span>
-                    <span className="ph-text">
-                      System tray & background polling.
-                      <br />
-                      Autostart on login support.
-                    </span>
-                  </div>
-                </div>
               </div>
             </>
           )}
@@ -3531,6 +3592,9 @@ function Dashboard() {
               soundCues={soundCues}
               soundBusy={soundBusy}
               soundError={soundError}
+              openOnStartup={openOnStartup}
+              startupBusy={startupBusy}
+              startupError={startupError}
               characters={characters}
               activeCharacterId={activeCharacterId}
               characterBusy={characterBusy}
@@ -3541,6 +3605,7 @@ function Dashboard() {
               onSoundSettingsChange={handleSoundSettingsChange}
               onSoundImport={handleSoundImport}
               onSoundDelete={handleSoundDelete}
+              onOpenOnStartupChange={handleOpenOnStartupChange}
               onCharacterCreate={handleCharacterCreate}
               onCharacterAnimationAdd={handleCharacterAnimationAdd}
               onCharacterAnimationDelete={handleCharacterAnimationDelete}
