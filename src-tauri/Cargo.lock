@@ -260,6 +260,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "block2 0.5.1",
+ "chrono",
  "csscolorparser",
  "drag",
  "image",

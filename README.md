@@ -3,6 +3,24 @@
 Baalert is a customizable desktop pet that delivers animated reminders without
 interrupting your workflow. It is built with Tauri, React, and TypeScript.
 
+## Habits · 0.3.0
+
+Add habits on the **Habits** page, then check them off each day. Each card shows
+the last seven days and your streak; click a day to correct it.
+
+Give a habit a time and your pet reminds you every day:
+
+1. The first reminder is an ordinary bubble. Closing it asks whether you did it,
+   with **I did it** and **Later**.
+2. If the habit still isn't tracked after the delay you chose, the pet reminds
+   you again and runs around the screen for up to a minute. Point at it to make it
+   stop. This repeats until you track the habit or the day ends.
+3. Once tracked, the pet thanks you, tells you how many reminders it took, and
+   walks back to where it was.
+
+A reminder can also be linked to a habit with **Habit to track**. It then follows
+up the same way, and stays quiet for the rest of the day once the habit is done.
+
 ## Pet tools · 0.3.0
 
 Click the pet to open its tools. Dragging still moves the pet. The attached panel

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
+import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -21,15 +22,25 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
   Bell,
   LayoutDashboard,
+  ListChecks,
   PawPrint,
   Settings,
   type LucideIcon,
 } from "lucide-react";
 import "./App.css";
+import HabitsPage, { type Habit } from "./HabitsPage";
 import PetTools from "./PetTools";
 import petIdle from "../src-tauri/resources/character/idle/Front_Idle_01.png";
 import chickIdle from "../src-tauri/resources/character-2/idle/Idle 1.png";
 import horizontalLogo from "../src-tauri/resources/branding/horizontal-logo.png";
+
+// Mirrors habits::Prompt; sent back with the answer.
+type HabitPrompt = {
+  habitId: string;
+  date: string;
+  count: number;
+  stage: "remind" | "followUp" | "chase";
+};
 
 type PetOverlayPayload = {
   revision: number;
@@ -48,6 +59,7 @@ type PetOverlayPayload = {
   soundDataUrl: string | null;
   soundVolume: number;
   darkMode: boolean;
+  habit: HabitPrompt | null;
 };
 
 type PetOverlayFrameSet = {
@@ -90,7 +102,11 @@ const DEFAULT_PET_OVERLAY: PetOverlayPayload = {
   soundDataUrl: null,
   soundVolume: 70,
   darkMode: false,
+  habit: null,
 };
+
+const CHASE_MILLIS = 60_000;
+const WALK_PIXELS_PER_SECOND = 260;
 
 function normalizePetOverlayPayload(
   parsed: Partial<PetOverlayPayload>,
@@ -284,12 +300,20 @@ function PetOverlay() {
   const releasePollTimer = useRef<number | undefined>(undefined);
   const bubbleElement = useRef<HTMLDivElement | null>(null);
   const layoutRequest = useRef(0);
+  const pointerOver = useRef(false);
+  // Where the pet stood before it started running by itself, in screen pixels.
+  const homePosition = useRef<{ x: number; y: number } | undefined>(undefined);
+  const [walkMotion, setWalkMotion] = useState<"runLeft" | "runRight">();
+  const habitPrompt = payload.habit;
+  const asksAboutHabit = !!habitPrompt && habitPrompt.stage !== "remind";
   const windowLayout = useRef(
     createPetWindowLayout("pet", initialPayload.petSize),
   );
 
   const motion: PetMotion =
-    interactionMotion ?? (bubbleVisible ? "reminder" : "idle");
+    interactionMotion ??
+    walkMotion ??
+    (bubbleVisible ? "reminder" : "idle");
   const activeFrames = frames[motion].length ? frames[motion] : frames.idle;
 
   useEffect(() => {
@@ -509,6 +533,108 @@ function PetOverlay() {
     return () => window.clearInterval(frameTimer);
   }, [activeFrames, motion]);
 
+  // Run around the screen while a habit is overdue, then walk back home.
+  useEffect(() => {
+    if (!appWindow) return;
+    const chasing = bubbleVisible && habitPrompt?.stage === "chase";
+    if (!chasing && !homePosition.current) return;
+
+    let active = true;
+    let timer: number | undefined;
+    let target: { x: number; y: number } | undefined;
+    const chaseEndsAt = performance.now() + CHASE_MILLIS;
+    let previousStep = performance.now();
+
+    const walk = async () => {
+      const now = performance.now();
+      const seconds = Math.min(0.1, (now - previousStep) / 1000);
+      previousStep = now;
+      const running = chasing && now < chaseEndsAt;
+      let nextMotion: "runLeft" | "runRight" | undefined;
+      try {
+        const [position, scale, monitor] = await Promise.all([
+          appWindow.outerPosition(),
+          appWindow.scaleFactor(),
+          currentMonitor(),
+        ]);
+        if (!active) return;
+        const layout = windowLayout.current;
+        const petOffset = { x: layout.petX * scale, y: layout.petY * scale };
+        if (running && !homePosition.current) {
+          homePosition.current = {
+            x: position.x + petOffset.x,
+            y: position.y + petOffset.y,
+          };
+        }
+        if (monitor && !dragging.current && !pointerOver.current) {
+          const { position: origin, size } = monitor.workArea;
+          const maxX = Math.max(origin.x, origin.x + size.width - layout.width * scale);
+          const maxY = Math.max(origin.y, origin.y + size.height - layout.height * scale);
+          const home = homePosition.current;
+          if (running) {
+            target ??= {
+              x: position.x < (origin.x + maxX) / 2 ? maxX : origin.x,
+              y: origin.y + Math.random() * (maxY - origin.y),
+            };
+          } else if (home) {
+            target = {
+              x: Math.min(maxX, Math.max(origin.x, home.x - petOffset.x)),
+              y: Math.min(maxY, Math.max(origin.y, home.y - petOffset.y)),
+            };
+          }
+          if (target) {
+            const dx = target.x - position.x;
+            const dy = target.y - position.y;
+            const remaining = Math.hypot(dx, dy);
+            const distance = WALK_PIXELS_PER_SECOND * scale * seconds;
+            if (remaining <= Math.max(1, distance)) {
+              await appWindow.setPosition(
+                new PhysicalPosition(Math.round(target.x), Math.round(target.y)),
+              );
+              target = undefined;
+              // The last stretch home waits until the bubble is gone.
+              if (!running && !bubbleVisible) {
+                homePosition.current = undefined;
+                setWalkMotion(undefined);
+                return;
+              }
+            } else {
+              nextMotion = dx < 0 ? "runLeft" : "runRight";
+              await appWindow.setPosition(
+                new PhysicalPosition(
+                  Math.round(position.x + (dx / remaining) * distance),
+                  Math.round(position.y + (dy / remaining) * distance),
+                ),
+              );
+            }
+          }
+        }
+      } catch {
+        // Try again on the next step if the monitor changes mid-run.
+      }
+      if (!active) return;
+      setWalkMotion(nextMotion);
+      timer = window.setTimeout(() => void walk(), 33);
+    };
+
+    // Let the window finish resizing around the bubble first.
+    timer = window.setTimeout(() => void walk(), 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      setWalkMotion(undefined);
+    };
+  }, [appWindow, bubbleVisible, habitPrompt, payload.revision]);
+
+  const answerBubble = (answer: "close" | "later" | "track") => {
+    setBubbleVisible(false);
+    if (habitPrompt) {
+      void invoke("answer_habit", { prompt: habitPrompt, answer }).catch(
+        () => undefined,
+      );
+    }
+  };
+
   const finishDrag = useCallback((openOnClick = true) => {
     if (!dragging.current) return;
 
@@ -517,12 +643,24 @@ function PetOverlay() {
       releasePollTimer.current = undefined;
     }
     const shouldOpenTools = openOnClick && !movedDuringDrag.current;
+    // Dropping a running pet somewhere gives it a new place to return to.
+    if (homePosition.current && movedDuringDrag.current && appWindow) {
+      void Promise.all([appWindow.outerPosition(), appWindow.scaleFactor()])
+        .then(([position, scale]) => {
+          const layout = windowLayout.current;
+          homePosition.current = {
+            x: position.x + layout.petX * scale,
+            y: position.y + layout.petY * scale,
+          };
+        })
+        .catch(() => undefined);
+    }
     dragging.current = false;
     dragOriginPosition.current = undefined;
     setInteractionMotion(undefined);
     setLayoutRefresh((current) => current + 1);
     if (shouldOpenTools) void invoke("toggle_toolbox");
-  }, []);
+  }, [appWindow]);
 
   useEffect(() => {
     const handlePointerUp = () => finishDrag();
@@ -640,7 +778,13 @@ function PetOverlay() {
 
   return (
     <div
-      className={`pet-window-root pet-window-text-${payload.bubbleTextMode} pet-window-bubble-${bubbleSide}${payload.darkMode ? " pet-window-dark" : ""}`}
+      className={`pet-window-root pet-window-text-${payload.bubbleTextMode} pet-window-bubble-${bubbleSide}${payload.darkMode ? " pet-window-dark" : ""}${asksAboutHabit ? " pet-window-asks" : ""}`}
+      onPointerEnter={() => {
+        pointerOver.current = true;
+      }}
+      onPointerLeave={() => {
+        pointerOver.current = false;
+      }}
       style={
         {
           "--pet-size": `${payload.petSize}px`,
@@ -676,12 +820,22 @@ function PetOverlay() {
             type="button"
             className="pet-window-bubble-close"
             aria-label="Dismiss reminder"
-            onClick={() => setBubbleVisible(false)}
+            onClick={() => answerBubble("close")}
           >
             x
           </button>
           <small>{payload.title}</small>
           <span>{payload.message}</span>
+          {asksAboutHabit && (
+            <div className="pet-window-bubble-actions">
+              <button type="button" onClick={() => answerBubble("track")}>
+                I did it
+              </button>
+              <button type="button" onClick={() => answerBubble("later")}>
+                Later
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -691,6 +845,7 @@ function PetOverlay() {
 // ─── Main Dashboard ──────────────────────────────────────────────────────────
 type NavPage =
   | "dashboard"
+  | "habits"
   | "reminders"
   | "characters"
   | "settings";
@@ -705,6 +860,7 @@ type Reminder = {
   visibleForSeconds: number;
   soundEnabled: boolean;
   soundCueId: string;
+  habitId: string | null;
   enabled: boolean;
   nextRunAt: number;
 };
@@ -956,12 +1112,14 @@ function AnimationPreview({
 
 function RemindersPage({
   onRemindersChange,
+  habits,
   animations,
   soundCues,
   soundVolume,
   bubbleCustomization,
 }: {
   onRemindersChange: (reminders: Reminder[]) => void;
+  habits: Habit[];
   animations: CharacterAnimation[];
   soundCues: SoundCue[];
   soundVolume: number;
@@ -979,6 +1137,7 @@ function RemindersPage({
   const [visibleForSeconds, setVisibleForSeconds] = useState(10);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [soundCueId, setSoundCueId] = useState("builtin-gentle-chime");
+  const [habitId, setHabitId] = useState("");
   const [busy, setBusy] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [animationUpdatingId, setAnimationUpdatingId] = useState<string | null>(
@@ -1071,6 +1230,7 @@ function RemindersPage({
     setVisibleForSeconds(10);
     setSoundEnabled(false);
     setSoundCueId(soundCues[0]?.id ?? "builtin-gentle-chime");
+    setHabitId("");
     setEditingId(null);
     setError("");
     setEditorOpen(true);
@@ -1085,6 +1245,7 @@ function RemindersPage({
     setVisibleForSeconds(reminder.visibleForSeconds);
     setSoundEnabled(reminder.soundEnabled);
     setSoundCueId(reminder.soundCueId);
+    setHabitId(reminder.habitId ?? "");
     setEditingId(reminder.id);
     setError("");
     setEditorOpen(true);
@@ -1132,6 +1293,7 @@ function RemindersPage({
         visibleForSeconds,
         soundEnabled,
         soundCueId,
+        habitId: habitId || null,
       });
       updateReminderState((current) =>
         editingId
@@ -1354,6 +1516,16 @@ function RemindersPage({
                 </strong>
               </div>
 
+              {reminder.habitId && (
+                <div className="reminder-sound-row reminder-habit-row">
+                  <span>Habit</span>
+                  <strong>
+                    {habits.find((habit) => habit.id === reminder.habitId)?.name ??
+                      "Unavailable habit"}
+                  </strong>
+                </div>
+              )}
+
               <div className="reminder-item-footer">
                 <div className="reminder-schedule">
                   <strong>
@@ -1418,17 +1590,41 @@ function RemindersPage({
             </div>
 
             <form onSubmit={handleSaveReminder}>
-              <label className="reminder-field">
-                <span>Title</span>
-                <input
-                  autoFocus
-                  type="text"
-                  maxLength={80}
-                  value={title}
-                  placeholder="Drink water"
-                  onChange={(event) => setTitle(event.target.value)}
-                />
-              </label>
+              <div className="reminder-title-row">
+                <label className="reminder-field">
+                  <span>Title</span>
+                  <input
+                    autoFocus
+                    type="text"
+                    maxLength={80}
+                    value={title}
+                    placeholder="Drink water"
+                    onChange={(event) => setTitle(event.target.value)}
+                  />
+                </label>
+                <label className="reminder-field">
+                  <span>Habit to track</span>
+                  <select
+                    value={habitId}
+                    disabled={habits.length === 0}
+                    onChange={(event) => setHabitId(event.target.value)}
+                  >
+                    <option value="">
+                      {habits.length ? "None" : "None · add one on the Habits page"}
+                    </option>
+                    {habits.map((habit) => (
+                      <option value={habit.id} key={habit.id}>
+                        {habit.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {habitId && (
+                  <small className="reminder-character-count">
+                    Your pet follows up until it's tracked, then stays quiet until tomorrow.
+                  </small>
+                )}
+              </div>
 
               <div className="reminder-field reminder-animation-field">
                 <span>Pet animation</span>
@@ -1530,23 +1726,23 @@ function RemindersPage({
                     Hours
                   </button>
                 </div>
-              </div>
 
-              <label className="reminder-field">
-                <span>Bubble duration</span>
-                <select
-                  value={visibleForSeconds}
-                  onChange={(event) =>
-                    setVisibleForSeconds(Number(event.target.value))
-                  }
-                >
-                  {REMINDER_DURATION_OPTIONS.map((option) => (
-                    <option value={option.value} key={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label className="reminder-field">
+                  <span>Bubble duration</span>
+                  <select
+                    value={visibleForSeconds}
+                    onChange={(event) =>
+                      setVisibleForSeconds(Number(event.target.value))
+                    }
+                  >
+                    {REMINDER_DURATION_OPTIONS.map((option) => (
+                      <option value={option.value} key={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
               <div className="reminder-field">
                 <span>Sound cue</span>
@@ -3055,6 +3251,7 @@ function Dashboard() {
   const [characterBusy, setCharacterBusy] = useState(false);
   const [characterError, setCharacterError] = useState("");
   const [dashboardReminders, setDashboardReminders] = useState<Reminder[]>([]);
+  const [habits, setHabits] = useState<Habit[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -3094,6 +3291,25 @@ function Dashboard() {
     return () => window.clearInterval(refreshTimer);
   }, []);
 
+  const refreshHabits = useCallback(async () => {
+    setHabits(await invoke<Habit[]>("list_habits"));
+  }, []);
+
+  // Habits can also change from the pet's bubble and at midnight.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const refresh = () => {
+      refreshHabits().catch((error) => console.error("Habits error:", error));
+    };
+    refresh();
+    const refreshTimer = window.setInterval(refresh, 15_000);
+    const stopListening = listen("habits-changed", refresh);
+    return () => {
+      window.clearInterval(refreshTimer);
+      void stopListening.then((stop) => stop()).catch(() => undefined);
+    };
+  }, [refreshHabits]);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -3112,6 +3328,7 @@ function Dashboard() {
     };
   }, []);
 
+  const habitsLeft = habits.filter((habit) => !habit.doneToday).length;
   const activeReminderCount = dashboardReminders.filter(
     (reminder) => reminder.enabled,
   ).length;
@@ -3126,6 +3343,12 @@ function Dashboard() {
     badge?: string;
   }[] = [
     { id: "dashboard", icon: LayoutDashboard, label: "Dashboard" },
+    {
+      id: "habits",
+      icon: ListChecks,
+      label: "Habits",
+      badge: habitsLeft ? String(habitsLeft) : undefined,
+    },
     {
       id: "reminders",
       icon: Bell,
@@ -3452,6 +3675,7 @@ function Dashboard() {
           <div>
             <div className="topbar-title">
               {activePage === "dashboard" && "Dashboard"}
+              {activePage === "habits" && "Habits"}
               {activePage === "reminders" && "Reminders"}
               {activePage === "characters" && "Characters"}
               {activePage === "settings" && "Settings"}
@@ -3623,8 +3847,13 @@ function Dashboard() {
             </>
           )}
 
+          {activePage === "habits" && (
+            <HabitsPage habits={habits} onRefresh={refreshHabits} />
+          )}
+
           {activePage === "reminders" && (
             <RemindersPage
+              habits={habits}
               onRemindersChange={setDashboardReminders}
               animations={
                 activeCharacter?.animations ?? BUILTIN_CHARACTER.animations

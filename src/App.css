@@ -842,9 +842,19 @@ textarea:focus-visible,
   box-shadow: 4px 4px 0 var(--purple);
 }
 
+.reminder-title-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.reminder-title-row > small {
+  grid-column: 1 / -1;
+}
+
 .reminder-frequency {
   display: grid;
-  grid-template-columns: 100px 1fr;
+  grid-template-columns: 80px minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
   align-items: end;
 }
@@ -1140,6 +1150,10 @@ textarea:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.reminder-habit-row {
+  padding-top: 0;
 }
 
 .reminder-sound-picker {
@@ -2815,6 +2829,31 @@ body:has(.pet-window-root) #root {
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
+}
+
+.pet-window-asks.pet-window-text-fixed .pet-window-bubble {
+  height: 164px;
+}
+
+.pet-window-bubble-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.pet-window-bubble-actions button {
+  padding: 5px 13px;
+  background: transparent;
+  border: 2px solid var(--pet-ink);
+  border-radius: 5px;
+  color: var(--pet-ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.pet-window-bubble-actions button:first-child {
+  background: var(--pet-ink);
+  color: var(--pet-bubble);
 }
 
 .pet-window-bubble-close {

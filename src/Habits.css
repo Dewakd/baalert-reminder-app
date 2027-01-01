@@ -1,0 +1,114 @@
+/* Habit cards reuse the reminder card; only the check-in parts live here. */
+.habit-item .reminder-item-header {
+  align-items: center;
+}
+
+.habit-check {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  background: var(--white);
+  border: var(--border);
+  border-radius: 6px;
+  box-shadow: 3px 3px 0 var(--shadow-ink);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.habit-check:active {
+  box-shadow: 1px 1px 0 var(--shadow-ink);
+  transform: translate(2px, 2px);
+}
+
+.habit-check[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--white);
+}
+
+.habit-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  padding: 13px 15px;
+}
+
+.habit-week button {
+  display: grid;
+  gap: 5px;
+  justify-items: center;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.habit-week button.today {
+  color: var(--ink);
+  font-weight: 900;
+}
+
+.habit-week i {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  background: var(--paper);
+  border: var(--small-border);
+  border-radius: 6px;
+  color: var(--ink);
+}
+
+.habit-week button.today i {
+  border-width: 3px;
+}
+
+.habit-week button[aria-pressed="true"] i {
+  background: var(--lime);
+}
+
+.habit-week button:hover:not(:disabled) i {
+  background: var(--yellow);
+}
+
+.reminder-actions .habit-delete-confirm {
+  background: var(--red);
+}
+
+.habit-item .reminder-actions button:disabled {
+  opacity: 0.45;
+}
+
+.habit-remind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.habit-remind-row strong {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.habit-remind-row p,
+.habit-hint {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.habit-times {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.habit-times input:disabled {
+  opacity: 0.45;
+}

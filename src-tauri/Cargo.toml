@@ -27,6 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 arboard = "3.6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 csscolorparser = "0.8"
 drag = "2.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }

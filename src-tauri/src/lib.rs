@@ -1,7 +1,10 @@
+mod habits;
 #[cfg(target_os = "macos")]
 mod pet_click;
 #[cfg(target_os = "macos")]
 mod pet_drop;
+#[cfg(any(target_os = "macos", test))]
+mod pet_walk;
 mod toolbox;
 mod tools_window;
 
@@ -63,6 +66,9 @@ struct Reminder {
     sound_enabled: bool,
     #[serde(default = "default_sound_cue_id")]
     sound_cue_id: String,
+    /// The habit this reminder follows up on.
+    #[serde(default)]
+    habit_id: Option<String>,
     enabled: bool,
     next_run_at: u64,
 }
@@ -432,6 +438,7 @@ struct PetOverlayPayload {
     sound_data_url: Option<String>,
     sound_volume: u8,
     dark_mode: bool,
+    habit: Option<habits::Prompt>,
 }
 
 #[derive(Clone)]
@@ -1592,11 +1599,7 @@ fn delete_character(
     Ok(updated)
 }
 
-fn spawn_reminder_scheduler(
-    app: AppHandle,
-    repository: ReminderRepository,
-    pet_settings: PetSettingsRepository,
-) {
+fn spawn_reminder_scheduler(app: AppHandle, repository: ReminderRepository) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
 
@@ -1610,14 +1613,7 @@ fn spawn_reminder_scheduler(
                     match reminder_interval_millis(reminder.interval_value, &reminder.interval_unit)
                     {
                         Ok(interval) => {
-                            due_reminders.push((
-                                reminder.title.clone(),
-                                reminder.message.clone(),
-                                reminder.animation.clone(),
-                                reminder.visible_for_seconds,
-                                reminder.sound_enabled,
-                                reminder.sound_cue_id.clone(),
-                            ));
+                            due_reminders.push(reminder.clone());
                             reminder.next_run_at = now.saturating_add(interval);
                         }
                         Err(_) => reminder.enabled = false,
@@ -1631,65 +1627,72 @@ fn spawn_reminder_scheduler(
             }
         }
 
-        for (
-            title,
-            message,
-            animation,
-            visible_for_seconds,
-            reminder_sound_enabled,
-            sound_cue_id,
-        ) in due_reminders
-        {
-            let settings = pet_settings
-                .settings
-                .lock()
-                .map(|settings| settings.clone())
-                .unwrap_or_else(|_| default_pet_settings());
-            let sound_cue_id =
-                (settings.sound_enabled && reminder_sound_enabled).then_some(sound_cue_id);
-            show_scheduled_reminder(
-                app.clone(),
-                title,
-                message,
-                animation,
-                visible_for_seconds,
-                sound_cue_id,
-                settings.sound_volume,
-                settings.pet_size,
-                settings.bubble_style,
-            );
+        for reminder in due_reminders {
+            let prompt = match reminder.habit_id.as_deref() {
+                Some(habit_id) => match habits::linked_reminder(&app, habit_id) {
+                    habits::Linked::Show(prompt) => prompt,
+                    habits::Linked::Skip => continue,
+                },
+                None => None,
+            };
+            show_scheduled_reminder(&app, reminder, prompt);
             std::thread::sleep(Duration::from_secs(11));
         }
+
+        habits::tick(&app);
     });
 }
 
-fn show_scheduled_reminder(
-    app: AppHandle,
-    title: String,
-    message: String,
-    animation: String,
-    visible_for_seconds: u32,
-    sound_cue_id: Option<String>,
-    sound_volume: u8,
-    pet_size: u32,
-    bubble_style: String,
-) {
+fn current_pet_settings(app: &AppHandle) -> PetSettings {
+    app.state::<PetSettingsRepository>()
+        .settings
+        .lock()
+        .map(|settings| settings.clone())
+        .unwrap_or_else(|_| default_pet_settings())
+}
+
+fn show_scheduled_reminder(app: &AppHandle, reminder: Reminder, prompt: Option<habits::Prompt>) {
+    let settings = current_pet_settings(app);
+    let sound_cue_id =
+        (settings.sound_enabled && reminder.sound_enabled).then_some(reminder.sound_cue_id);
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = show_pet(
             app,
-            Some(title),
-            message,
+            Some(reminder.title),
+            reminder.message,
             0,
-            visible_for_seconds,
+            reminder.visible_for_seconds,
             true,
-            pet_size,
-            bubble_style,
-            Some(animation),
+            settings.pet_size,
+            settings.bubble_style,
+            Some(reminder.animation),
             sound_cue_id,
-            Some(sound_volume),
+            Some(settings.sound_volume),
+            prompt,
         )
         .await;
     });
+}
+
+/// Keeps a deleted habit's reminders, as ordinary ones.
+fn unlink_habit(app: &AppHandle, habit_id: &str) -> Result<(), String> {
+    let repository = app.state::<ReminderRepository>();
+    let mut reminders = repository
+        .reminders
+        .lock()
+        .map_err(|error| error.to_string())?;
+    let mut changed = false;
+    for reminder in reminders.iter_mut() {
+        if reminder.habit_id.as_deref() == Some(habit_id) {
+            reminder.habit_id = None;
+            changed = true;
+        }
+    }
+    if changed {
+        persist_reminders(&repository, &reminders)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1812,6 +1815,7 @@ fn list_reminders(repository: State<'_, ReminderRepository>) -> Result<Vec<Remin
 
 #[tauri::command]
 fn create_reminder(
+    app: AppHandle,
     repository: State<'_, ReminderRepository>,
     title: String,
     message: String,
@@ -1821,7 +1825,9 @@ fn create_reminder(
     visible_for_seconds: u32,
     sound_enabled: bool,
     sound_cue_id: String,
+    habit_id: Option<String>,
 ) -> Result<Reminder, String> {
+    let habit_id = habit_id.filter(|id| habits::exists(&app, id));
     let interval = reminder_interval_millis(interval_value, &interval_unit)?;
     let title: String = title.trim().chars().take(80).collect();
     let message: String = message.trim().chars().take(240).collect();
@@ -1848,6 +1854,7 @@ fn create_reminder(
         visible_for_seconds: normalize_reminder_visible_for_seconds(visible_for_seconds),
         sound_enabled,
         sound_cue_id: normalize_sound_cue_id(&sound_cue_id),
+        habit_id,
         enabled: true,
         next_run_at: now.saturating_add(interval),
     };
@@ -1863,6 +1870,7 @@ fn create_reminder(
 
 #[tauri::command]
 fn update_reminder(
+    app: AppHandle,
     repository: State<'_, ReminderRepository>,
     id: String,
     title: String,
@@ -1873,7 +1881,9 @@ fn update_reminder(
     visible_for_seconds: u32,
     sound_enabled: bool,
     sound_cue_id: String,
+    habit_id: Option<String>,
 ) -> Result<Reminder, String> {
+    let habit_id = habit_id.filter(|id| habits::exists(&app, id));
     let interval = reminder_interval_millis(interval_value, &interval_unit)?;
     let title: String = title.trim().chars().take(80).collect();
     let message: String = message.trim().chars().take(240).collect();
@@ -1902,6 +1912,7 @@ fn update_reminder(
     reminder.visible_for_seconds = normalize_reminder_visible_for_seconds(visible_for_seconds);
     reminder.sound_enabled = sound_enabled;
     reminder.sound_cue_id = normalize_sound_cue_id(&sound_cue_id);
+    reminder.habit_id = habit_id;
     if reminder.enabled && schedule_changed {
         reminder.next_run_at = current_time_millis().saturating_add(interval);
     }
@@ -1972,7 +1983,6 @@ fn delete_reminder(repository: State<'_, ReminderRepository>, id: String) -> Res
 fn trigger_reminder_now(
     app: AppHandle,
     repository: State<'_, ReminderRepository>,
-    pet_settings: State<'_, PetSettingsRepository>,
     id: String,
 ) -> Result<(), String> {
     let reminder = repository
@@ -1983,24 +1993,14 @@ fn trigger_reminder_now(
         .find(|reminder| reminder.id == id)
         .cloned()
         .ok_or_else(|| "Reminder not found".to_string())?;
-    let settings = pet_settings
-        .settings
-        .lock()
-        .map(|settings| settings.clone())
-        .unwrap_or_else(|_| default_pet_settings());
-    let sound_cue_id =
-        (settings.sound_enabled && reminder.sound_enabled).then_some(reminder.sound_cue_id);
-    show_scheduled_reminder(
-        app,
-        reminder.title,
-        reminder.message,
-        reminder.animation,
-        reminder.visible_for_seconds,
-        sound_cue_id,
-        settings.sound_volume,
-        settings.pet_size,
-        settings.bubble_style,
-    );
+    let prompt = match reminder.habit_id.as_deref() {
+        Some(habit_id) => match habits::linked_reminder(&app, habit_id) {
+            habits::Linked::Show(prompt) => prompt,
+            habits::Linked::Skip => None,
+        },
+        None => None,
+    };
+    show_scheduled_reminder(&app, reminder, prompt);
     Ok(())
 }
 
@@ -2284,6 +2284,16 @@ struct PetInteractionState {
     bubble_dismissed: bool,
     bubble_enabled: bool,
     reminder_animation: AnimationSlot,
+    habit: Option<habits::Prompt>,
+    chase_until: Option<Instant>,
+    chase_target: Option<pet_walk::Point>,
+    last_walk: Instant,
+}
+
+#[cfg(target_os = "macos")]
+enum PetEvent {
+    Clicked,
+    Answered(habits::Prompt, habits::Answer),
 }
 
 #[cfg(target_os = "macos")]
@@ -2297,6 +2307,12 @@ struct NativePetContent {
 
 #[cfg(target_os = "macos")]
 static NATIVE_PET: Mutex<Option<NativePet>> = Mutex::new(None);
+/// Held while the pet is replaced, so two bubbles at once can't leave a stray pet.
+#[cfg(target_os = "macos")]
+static PET_LIFECYCLE: Mutex<()> = Mutex::new(());
+/// Where the pet was before it started running by itself, to walk back to.
+#[cfg(target_os = "macos")]
+static PET_HOME: Mutex<Option<(CGFloat, CGFloat)>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static NATIVE_SOUND: Mutex<Option<usize>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
@@ -2314,6 +2330,17 @@ const BUBBLE_CLOSE_SIZE: CGFloat = 24.0;
 const BUBBLE_CLOSE_MARGIN: CGFloat = 8.0;
 #[cfg(target_os = "macos")]
 const BUBBLE_FADE_STEP: CGFloat = 0.065;
+#[cfg(target_os = "macos")]
+const BUBBLE_BUTTON_ROW: CGFloat = 40.0;
+#[cfg(target_os = "macos")]
+const BUBBLE_BUTTONS: [(&str, CGFloat, habits::Answer); 2] = [
+    ("I did it", 84.0, habits::Answer::Track),
+    ("Later", 68.0, habits::Answer::Later),
+];
+#[cfg(target_os = "macos")]
+const CHASE_DURATION: Duration = Duration::from_secs(60);
+#[cfg(target_os = "macos")]
+const WALK_POINTS_PER_SECOND: CGFloat = 260.0;
 
 #[cfg(target_os = "macos")]
 fn native_bubble_height(
@@ -2405,6 +2432,7 @@ fn show_native_pet(
     pet_size: u32,
     bubble_customization: BubbleCustomization,
     reminder_animation: Option<String>,
+    habit: Option<habits::Prompt>,
 ) -> Result<(), String> {
     hide_native_pet(&app)?;
 
@@ -2431,8 +2459,17 @@ fn show_native_pet(
         pet_size,
         bubble_customization,
         theme,
+        habit.as_ref().is_some_and(habits::Prompt::asks),
     )?;
     let layout = info.layout;
+    let chasing = habit
+        .as_ref()
+        .is_some_and(|prompt| prompt.stage == habits::Stage::Chase);
+    if chasing {
+        if let (Ok(mut home), Ok(position)) = (PET_HOME.lock(), LAST_PET_POSITION.lock()) {
+            *home = home.or(*position);
+        }
+    }
     let reminder_animation = reminder_animation
         .as_deref()
         .map(|id| animation_slot_for_id(&info.frames, id))
@@ -2459,6 +2496,10 @@ fn show_native_pet(
         bubble_dismissed: false,
         bubble_enabled: show_bubble,
         reminder_animation,
+        habit,
+        chase_until: chasing.then(|| Instant::now() + CHASE_DURATION),
+        chase_target: None,
+        last_walk: Instant::now(),
     }));
     let panel = info.panel;
     let image_view = info.image_view;
@@ -2478,28 +2519,36 @@ fn show_native_pet(
                     return;
                 }
 
-                unsafe {
-                    if update_pet_interaction(
+                let tools_open = app_for_ui
+                    .get_webview_window("pet-tools")
+                    .is_some_and(|window| window.is_visible().unwrap_or(false));
+                let event = unsafe {
+                    update_pet_interaction(
                         panel,
                         image_view,
                         &bubble_views_for_ui,
                         &frames_for_ui,
                         &interaction_for_ui,
                         layout,
-                    ) {
+                        tools_open,
+                    )
+                };
+                match event {
+                    Some(PetEvent::Clicked)
                         if !app_for_ui
                             .state::<tools_window::ToolsWindow>()
                             .capturing
-                            .load(Ordering::Acquire)
-                        {
-                            let _ = tools_window::toggle(&app_for_ui);
-                        }
+                            .load(Ordering::Acquire) =>
+                    {
+                        let _ = tools_window::toggle(&app_for_ui);
                     }
-                    if let Some(window) = app_for_ui.get_webview_window("pet-tools") {
-                        if window.is_visible().unwrap_or(false) {
-                            let _ = tools_window::position(&app_for_ui);
-                        }
+                    Some(PetEvent::Answered(prompt, answer)) => {
+                        let _ = habits::answer(&app_for_ui, prompt, answer);
                     }
+                    _ => {}
+                }
+                if tools_open {
+                    let _ = tools_window::position(&app_for_ui);
                 }
             });
 
@@ -2521,6 +2570,7 @@ fn show_native_pet(
 fn hide_native_pet(app: &AppHandle) -> Result<(), String> {
     tools_window::hide(app);
     let _ = pet_click::take_click();
+    let _ = pet_click::take_bubble_button();
     let current = NATIVE_PET.lock().map_err(|e| e.to_string())?.take();
 
     if let Some(mut pet) = current {
@@ -2649,6 +2699,7 @@ fn create_native_pet_on_main_thread(
     pet_size: u32,
     bubble_customization: BubbleCustomization,
     theme: BubbleTheme,
+    asks: bool,
 ) -> Result<NativePetPanelInfo, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let runner = app.clone();
@@ -2664,6 +2715,7 @@ fn create_native_pet_on_main_thread(
                     pet_size,
                     &bubble_customization,
                     theme,
+                    asks,
                 )
             };
             if let Ok(info) = &result {
@@ -2685,6 +2737,7 @@ unsafe fn create_native_pet_panel(
     pet_size: u32,
     bubble_customization: &BubbleCustomization,
     theme: BubbleTheme,
+    asks: bool,
 ) -> Result<NativePetPanelInfo, String> {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -2701,7 +2754,7 @@ unsafe fn create_native_pet_panel(
         &bubble_customization.text_mode,
         bubble_customization.width,
         bubble_customization.font_size,
-    );
+    ) + if asks { BUBBLE_BUTTON_ROW } else { 0.0 };
     let bubble_width = bubble_customization.width as CGFloat;
     let right_layout = PetLayout::new(pet_size, BubbleSide::Right, bubble_width, bubble_height);
     let left_layout = PetLayout::new(pet_size, BubbleSide::Left, bubble_width, bubble_height);
@@ -2785,6 +2838,7 @@ unsafe fn create_native_pet_panel(
         layout,
         bubble_customization,
         theme,
+        asks,
     ) {
         Ok(content) => content,
         Err(error) => {
@@ -2814,6 +2868,7 @@ unsafe fn create_pet_content_view(
     layout: PetLayout,
     bubble_customization: &BubbleCustomization,
     theme: BubbleTheme,
+    asks: bool,
 ) -> Result<NativePetContent, String> {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -2998,12 +3053,13 @@ unsafe fn create_pet_content_view(
         true,
         ink,
     )?;
+    let button_row = if asks { BUBBLE_BUTTON_ROW } else { 0.0 };
     let text = create_pet_text_field(
         CGRect::new(
             20.0,
-            12.0,
+            12.0 + button_row,
             layout.bubble_width - 40.0,
-            layout.bubble_height - 48.0,
+            layout.bubble_height - 48.0 - button_row,
         ),
         message,
         bubble_customization.font_size as CGFloat,
@@ -3023,7 +3079,7 @@ unsafe fn create_pet_content_view(
 
     let close_x = layout.bubble_width - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE;
     let close_y = layout.bubble_height - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE;
-    let close_alloc: *mut AnyObject = msg_send![view_class, alloc];
+    let close_alloc: *mut AnyObject = msg_send![pet_click::bubble_button_class(), alloc];
     let close_view: *mut AnyObject = msg_send![
         close_alloc,
         initWithFrame: CGRect::new(close_x, close_y, BUBBLE_CLOSE_SIZE, BUBBLE_CLOSE_SIZE)
@@ -3036,6 +3092,7 @@ unsafe fn create_pet_content_view(
         release_ns_images(&retained_images);
         return Err("Failed to create bubble close control".to_string());
     }
+    label_bubble_button(close_view, "Close", pet_click::CLOSE);
     let _: () = msg_send![close_view, setWantsLayer: Bool::YES];
     let close_layer: *mut AnyObject = msg_send![close_view, layer];
     let close_background: *mut CGColor = msg_send![ink, CGColor];
@@ -3054,6 +3111,44 @@ unsafe fn create_pet_content_view(
     let _: () = msg_send![bubble, addSubview: close_view];
     let _: () = msg_send![close_label, release];
     let _: () = msg_send![close_view, release];
+
+    if asks {
+        let close_text = ns_color_with_rgba(close_red, close_green, close_blue, close_alpha);
+        let mut x = 20.0;
+        for (index, (label, width, _)) in BUBBLE_BUTTONS.iter().enumerate() {
+            let button_alloc: *mut AnyObject = msg_send![pet_click::bubble_button_class(), alloc];
+            let button: *mut AnyObject = msg_send![
+                button_alloc,
+                initWithFrame: CGRect::new(x, 14.0, *width, 28.0)
+            ];
+            if button.is_null() {
+                continue;
+            }
+            label_bubble_button(button, label, index as isize);
+            let _: () = msg_send![button, setWantsLayer: Bool::YES];
+            let layer: *mut AnyObject = msg_send![button, layer];
+            let _: () = msg_send![layer, setCornerRadius: 5.0 as CGFloat];
+            let _: () = msg_send![layer, setBorderWidth: 2.0 as CGFloat];
+            let _: () = msg_send![layer, setBorderColor: border_cg];
+            let primary = index == 0;
+            if primary {
+                let _: () = msg_send![layer, setBackgroundColor: border_cg];
+            }
+            let text = create_pet_text_field(
+                CGRect::new(0.0, 5.0, *width, 18.0),
+                label,
+                13.0,
+                true,
+                if primary { close_text } else { ink },
+            )?;
+            let _: () = msg_send![text, setAlignment: 1isize];
+            let _: () = msg_send![button, addSubview: text];
+            let _: () = msg_send![text, release];
+            let _: () = msg_send![bubble, addSubview: button];
+            let _: () = msg_send![button, release];
+            x += width + 10.0;
+        }
+    }
 
     let _: () = msg_send![bubble, addSubview: title];
     let _: () = msg_send![bubble, addSubview: text];
@@ -3154,6 +3249,15 @@ unsafe fn add_thought_dot(
 }
 
 #[cfg(target_os = "macos")]
+unsafe fn label_bubble_button(button: *mut objc2::runtime::AnyObject, label: &str, tag: isize) {
+    use objc2::{msg_send, runtime::Bool};
+    let _: () = msg_send![button, setTag: tag];
+    let _: () = msg_send![button, setAccessibilityElement: Bool::YES];
+    let _: () = msg_send![button, setAccessibilityRole: ns_string("AXButton")];
+    let _: () = msg_send![button, setAccessibilityLabel: ns_string(label)];
+}
+
+#[cfg(target_os = "macos")]
 unsafe fn create_pet_text_field(
     frame: CGRect,
     value: &str,
@@ -3198,12 +3302,13 @@ unsafe fn update_pet_interaction(
     frames: &CharacterFrameHandles,
     interaction: &Arc<Mutex<PetInteractionState>>,
     layout: PetLayout,
-) -> bool {
+    tools_open: bool,
+) -> Option<PetEvent> {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
 
     let Some(event_class) = AnyClass::get("NSEvent") else {
-        return false;
+        return None;
     };
     let panel = panel as *mut AnyObject;
     let image_view = image_view as *mut AnyObject;
@@ -3212,9 +3317,19 @@ unsafe fn update_pet_interaction(
     let cursor: CGPoint = msg_send![event_class, mouseLocation];
     let panel_frame: CGRect = msg_send![panel, frame];
     let Ok(mut state) = interaction.lock() else {
-        return false;
+        return None;
     };
-    let clicked = pet_click::take_click();
+    let mut event = pet_click::take_click().then_some(PetEvent::Clicked);
+    if let Some(tag) = pet_click::take_bubble_button() {
+        state.bubble_dismissed = true;
+        state.chase_until = None;
+        let answer = BUBBLE_BUTTONS
+            .get(tag as usize)
+            .map_or(habits::Answer::Close, |(_, _, answer)| *answer);
+        if let Some(prompt) = state.habit.take() {
+            event = Some(PetEvent::Answered(prompt, answer));
+        }
+    }
 
     let elapsed = state.launched_at.elapsed();
     let bubble_should_show = state.bubble_enabled
@@ -3243,12 +3358,18 @@ unsafe fn update_pet_interaction(
     let local_y = cursor.y - panel_frame.origin.y;
     let over_pet = (layout.image_x..=layout.image_x + layout.image_size).contains(&local_x)
         && (layout.image_y..=layout.image_y + layout.image_size).contains(&local_y);
-    let close_x = layout.bubble_x + layout.bubble_width - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE;
-    let close_y = layout.bubble_y + layout.bubble_height - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE;
-    let over_close = state.bubble_alpha > 0.05
-        && (close_x..=close_x + BUBBLE_CLOSE_SIZE).contains(&local_x)
-        && (close_y..=close_y + BUBBLE_CLOSE_SIZE).contains(&local_y);
-    let ignores_mouse = if state.dragging || over_pet || over_close {
+    let bubble_x = local_x - layout.bubble_x;
+    let bubble_y = local_y - layout.bubble_y;
+    let over_bubble = state.bubble_alpha > 0.05
+        && (0.0..=layout.bubble_width).contains(&bubble_x)
+        && (0.0..=layout.bubble_height).contains(&bubble_y);
+    let over_close = over_bubble
+        && bubble_x >= layout.bubble_width - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE
+        && bubble_y >= layout.bubble_height - BUBBLE_CLOSE_MARGIN - BUBBLE_CLOSE_SIZE;
+    let over_buttons = over_bubble
+        && bubble_y <= BUBBLE_BUTTON_ROW + 4.0
+        && state.habit.as_ref().is_some_and(habits::Prompt::asks);
+    let ignores_mouse = if state.dragging || over_pet || over_close || over_buttons {
         Bool::NO
     } else {
         Bool::YES
@@ -3256,9 +3377,7 @@ unsafe fn update_pet_interaction(
     let _: () = msg_send![panel, setIgnoresMouseEvents: ignores_mouse];
 
     if mouse_down && !state.previous_mouse_down {
-        if over_close {
-            state.bubble_dismissed = true;
-        } else if over_pet {
+        if over_pet {
             state.dragging = true;
             state.drag_offset = CGPoint {
                 x: local_x,
@@ -3302,6 +3421,12 @@ unsafe fn update_pet_interaction(
         if let Ok(mut position) = LAST_PET_POSITION.lock() {
             *position = Some((new_origin.x + layout.image_x, new_origin.y + layout.image_y));
         }
+        // Dropping a running pet somewhere gives it a new place to return to.
+        if let (Ok(mut home), Ok(position)) = (PET_HOME.lock(), LAST_PET_POSITION.lock()) {
+            if home.is_some() {
+                *home = *position;
+            }
+        }
     } else if !mouse_down {
         state.dragging = false;
         if !matches!(desired_motion, PetMotion::Reminder) {
@@ -3311,6 +3436,11 @@ unsafe fn update_pet_interaction(
                 PetMotion::Idle
             };
         }
+    }
+
+    let held = state.dragging || over_pet || over_bubble || tools_open;
+    if let Some(motion) = walk_pet(panel, panel_frame, &mut state, layout, held) {
+        desired_motion = motion;
     }
 
     if pet_drop::hovering() && matches!(desired_motion, PetMotion::Idle) {
@@ -3341,7 +3471,81 @@ unsafe fn update_pet_interaction(
     let image = active_frames[state.frame_index] as *mut AnyObject;
     let _: () = msg_send![image_view, setImage: image];
     let _: () = msg_send![panel, orderFrontRegardless];
-    clicked
+    event
+}
+
+/// Runs the pet around the screen while it chases, then walks it back home.
+#[cfg(target_os = "macos")]
+unsafe fn walk_pet(
+    panel: *mut objc2::runtime::AnyObject,
+    frame: CGRect,
+    state: &mut PetInteractionState,
+    layout: PetLayout,
+    held: bool,
+) -> Option<PetMotion> {
+    use objc2::{msg_send, runtime::AnyObject};
+
+    let elapsed = state.last_walk.elapsed().as_secs_f64().min(0.1);
+    state.last_walk = Instant::now();
+    let chasing = state
+        .chase_until
+        .is_some_and(|until| state.last_walk < until);
+    let home = PET_HOME.lock().ok().and_then(|home| *home);
+    if held || (!chasing && home.is_none()) {
+        return None;
+    }
+    let screen: *mut AnyObject = msg_send![panel, screen];
+    if screen.is_null() {
+        return None;
+    }
+    let work: CGRect = msg_send![screen, visibleFrame];
+    let bounds = pet_walk::Bounds {
+        min: (work.origin.x, work.origin.y),
+        max: (
+            work.origin.x + work.size.width - layout.panel_width,
+            work.origin.y + work.size.height - layout.panel_height,
+        ),
+    };
+    let from = (frame.origin.x, frame.origin.y);
+    let target = if chasing {
+        match state.chase_target {
+            Some(target) => target,
+            None => {
+                let chance = (current_time_millis() % 997) as f64 / 996.0;
+                *state.chase_target.insert(bounds.across(from, chance))
+            }
+        }
+    } else {
+        let (x, y) = home?;
+        let origin = (x - layout.image_x, y - layout.image_y);
+        // Keep the bubble on screen; the last stretch waits until it is gone.
+        if state.bubble_alpha > 0.0 {
+            bounds.clamp(origin)
+        } else {
+            origin
+        }
+    };
+    let next = pet_walk::step(from, target, WALK_POINTS_PER_SECOND * elapsed);
+    if next == target {
+        state.chase_target = None;
+        if !chasing && state.bubble_alpha <= 0.0 {
+            if let Ok(mut home) = PET_HOME.lock() {
+                *home = None;
+            }
+        }
+    }
+    if next == from {
+        return None;
+    }
+    let _: () = msg_send![panel, setFrameOrigin: CGPoint { x: next.0, y: next.1 }];
+    if let Ok(mut position) = LAST_PET_POSITION.lock() {
+        *position = Some((next.0 + layout.image_x, next.1 + layout.image_y));
+    }
+    Some(if target.0 < from.0 {
+        PetMotion::RunLeft
+    } else {
+        PetMotion::RunRight
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -3469,13 +3673,9 @@ async fn show_pet(
     reminder_animation: Option<String>,
     sound_cue_id: Option<String>,
     sound_volume: Option<u8>,
+    habit: Option<habits::Prompt>,
 ) -> Result<(), String> {
-    let settings = app
-        .state::<PetSettingsRepository>()
-        .settings
-        .lock()
-        .map(|settings| settings.clone())
-        .unwrap_or_else(|_| default_pet_settings());
+    let settings = current_pet_settings(&app);
     let bubble_customization = BubbleCustomization::from_settings(&settings, &bubble_style);
 
     #[cfg(target_os = "macos")]
@@ -3483,6 +3683,7 @@ async fn show_pet(
         if let Some(sound_cue_id) = sound_cue_id.as_deref() {
             let _ = play_native_sound(&app, sound_cue_id, sound_volume.unwrap_or(70));
         }
+        let _replacing = PET_LIFECYCLE.lock().map_err(|error| error.to_string())?;
         return show_native_pet(
             app,
             title.unwrap_or_else(|| "Baalert reminder".to_string()),
@@ -3493,6 +3694,7 @@ async fn show_pet(
             pet_size,
             bubble_customization,
             reminder_animation,
+            habit,
         );
     }
 
@@ -3546,6 +3748,7 @@ async fn show_pet(
             sound_data_url,
             sound_volume: sound_volume.unwrap_or(70).min(100),
             dark_mode: bubble_customization.dark_mode,
+            habit,
         };
 
         if let Some(existing) = app.get_webview_window("pet") {
@@ -3632,6 +3835,7 @@ async fn hide_pet(app: AppHandle) -> Result<(), String> {
     tools_window::hide(&app);
     #[cfg(target_os = "macos")]
     {
+        let _hiding = PET_LIFECYCLE.lock().map_err(|error| error.to_string())?;
         return hide_native_pet(&app);
     }
 
@@ -3712,11 +3916,13 @@ pub fn run() {
             let pet_settings =
                 create_pet_settings_repository(app.handle()).map_err(std::io::Error::other)?;
             app.manage(repository.clone());
-            app.manage(pet_settings.clone());
+            app.manage(pet_settings);
             let toolbox = toolbox::create(app.handle()).map_err(std::io::Error::other)?;
             app.manage(toolbox);
+            let habits = habits::create(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(habits);
             tools_window::create(app.handle()).map_err(std::io::Error::other)?;
-            spawn_reminder_scheduler(app.handle().clone(), repository, pet_settings);
+            spawn_reminder_scheduler(app.handle().clone(), repository);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3750,6 +3956,13 @@ pub fn run() {
             create_reminder,
             update_reminder,
             set_reminder_enabled,
+            habits::list_habits,
+            habits::create_habit,
+            habits::update_habit,
+            habits::delete_habit,
+            habits::set_habit_check,
+            habits::remind_habit_now,
+            habits::answer_habit,
             set_reminder_animation,
             delete_reminder,
             trigger_reminder_now,
