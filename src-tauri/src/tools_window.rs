@@ -111,7 +111,10 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     unsafe {
-        use objc2::{msg_send, runtime::AnyObject};
+        use objc2::{
+            msg_send,
+            runtime::{AnyObject, Bool},
+        };
         use tauri_nspanel::{objc2_app_kit::NSWindowStyleMask, WebviewWindowExt};
         let window = app
             .get_webview_window("pet-tools")
@@ -126,6 +129,14 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
         panel.set_hides_on_deactivate(false);
         panel.set_works_when_modal(true);
         let native = window.ns_window().map_err(|e| e.to_string())? as *mut AnyObject;
+        // AppKit only tells the window server about NonactivatingPanel when a panel
+        // is created with it. This one is converted from a window, so without this
+        // any click in it, even Close, activates Baalert and raises the dashboard.
+        let prevents_activation = objc2::sel!(_setPreventsActivation:);
+        let supported: Bool = msg_send![native, respondsToSelector: prevents_activation];
+        if supported.as_bool() {
+            let _: () = msg_send![native, _setPreventsActivation: Bool::YES];
+        }
         let _: () = msg_send![native, setLevel: super::macos_overlay_window_level() + 1];
         let _: () = msg_send![native, setCanHide: false];
         let behavior: u64 = 1 | 16 | 64 | 256 | (1 << 18);
