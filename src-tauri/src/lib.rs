@@ -1,3 +1,10 @@
+#[cfg(target_os = "macos")]
+mod pet_click;
+#[cfg(target_os = "macos")]
+mod pet_drop;
+mod toolbox;
+mod tools_window;
+
 #[cfg(not(target_os = "macos"))]
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -2480,7 +2487,18 @@ fn show_native_pet(
                         &interaction_for_ui,
                         layout,
                     ) {
-                        show_main_dashboard(&app_for_ui);
+                        if !app_for_ui
+                            .state::<tools_window::ToolsWindow>()
+                            .capturing
+                            .load(Ordering::Acquire)
+                        {
+                            let _ = tools_window::toggle(&app_for_ui);
+                        }
+                    }
+                    if let Some(window) = app_for_ui.get_webview_window("pet-tools") {
+                        if window.is_visible().unwrap_or(false) {
+                            let _ = tools_window::position(&app_for_ui);
+                        }
                     }
                 }
             });
@@ -2501,6 +2519,8 @@ fn show_native_pet(
 
 #[cfg(target_os = "macos")]
 fn hide_native_pet(app: &AppHandle) -> Result<(), String> {
+    tools_window::hide(app);
+    let _ = pet_click::take_click();
     let current = NATIVE_PET.lock().map_err(|e| e.to_string())?.take();
 
     if let Some(mut pet) = current {
@@ -2632,6 +2652,7 @@ fn create_native_pet_on_main_thread(
 ) -> Result<NativePetPanelInfo, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let runner = app.clone();
+    let app = app.clone();
 
     runner
         .run_on_main_thread(move || {
@@ -2645,6 +2666,9 @@ fn create_native_pet_on_main_thread(
                     theme,
                 )
             };
+            if let Ok(info) = &result {
+                unsafe { pet_drop::register(&app, info.image_view) };
+            }
             let _ = tx.send(result);
         })
         .map_err(|e| e.to_string())?;
@@ -2871,8 +2895,7 @@ unsafe fn create_pet_content_view(
     let clear_cg: *mut CGColor = msg_send![ns_color("clearColor"), CGColor];
     let _: () = msg_send![root_layer, setBackgroundColor: clear_cg];
 
-    let image_view_class =
-        AnyClass::get("NSImageView").ok_or_else(|| "NSImageView not found".to_string())?;
+    let image_view_class = pet_click::image_view_class();
     let image_view_alloc: *mut AnyObject = msg_send![image_view_class, alloc];
     let image_view: *mut AnyObject = msg_send![
         image_view_alloc,
@@ -2894,6 +2917,9 @@ unsafe fn create_pet_content_view(
     let _: () = msg_send![image_view, setImageScaling: 3usize];
     let _: () = msg_send![image_view, setAnimates: Bool::NO];
     let _: () = msg_send![image_view, setEnabled: Bool::YES];
+    let _: () = msg_send![image_view, setAccessibilityElement: Bool::YES];
+    let _: () = msg_send![image_view, setAccessibilityRole: ns_string("AXButton")];
+    let _: () = msg_send![image_view, setAccessibilityLabel: ns_string("Open Baalert tools")];
     let _: () = msg_send![image_view, setAlphaValue: 1.0 as CGFloat];
     let _: () = msg_send![image_view, setWantsLayer: Bool::YES];
     let image_layer: *mut AnyObject = msg_send![image_view, layer];
@@ -3188,8 +3214,7 @@ unsafe fn update_pet_interaction(
     let Ok(mut state) = interaction.lock() else {
         return false;
     };
-    let clicked =
-        state.dragging && state.previous_mouse_down && !mouse_down && !state.moved_during_press;
+    let clicked = pet_click::take_click();
 
     let elapsed = state.launched_at.elapsed();
     let bubble_should_show = state.bubble_enabled
@@ -3288,6 +3313,10 @@ unsafe fn update_pet_interaction(
         }
     }
 
+    if pet_drop::hovering() && matches!(desired_motion, PetMotion::Idle) {
+        desired_motion = PetMotion::Hover;
+    }
+
     state.previous_mouse_down = mouse_down;
     if desired_motion != state.motion {
         state.motion = desired_motion;
@@ -3383,16 +3412,19 @@ unsafe fn ns_color_with_rgba(
     ]
 }
 
+/// Level of the pet; the tools panel and its file picker sit one and two above.
+/// All three must stay below the system drag layer, or items dragged from other
+/// apps (such as the macOS screenshot thumbnail) pass behind them.
 #[cfg(target_os = "macos")]
 fn macos_overlay_window_level() -> isize {
-    const K_CG_ASSISTIVE_TECH_HIGH_WINDOW_LEVEL_KEY: i32 = 20;
+    const K_CG_DRAGGING_WINDOW_LEVEL_KEY: i32 = 12;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
     }
 
-    unsafe { CGWindowLevelForKey(K_CG_ASSISTIVE_TECH_HIGH_WINDOW_LEVEL_KEY) as isize }
+    unsafe { CGWindowLevelForKey(K_CG_DRAGGING_WINDOW_LEVEL_KEY) as isize - 3 }
 }
 
 #[cfg(target_os = "windows")]
@@ -3567,6 +3599,7 @@ async fn show_pet(
 
 #[tauri::command]
 fn open_dashboard(app: AppHandle) -> Result<(), String> {
+    tools_window::hide(&app);
     #[cfg(target_os = "macos")]
     unsafe {
         show_main_dashboard(&app);
@@ -3596,6 +3629,7 @@ fn is_primary_mouse_button_pressed() -> Option<bool> {
 
 #[tauri::command]
 async fn hide_pet(app: AppHandle) -> Result<(), String> {
+    tools_window::hide(&app);
     #[cfg(target_os = "macos")]
     {
         return hide_native_pet(&app);
@@ -3634,7 +3668,10 @@ fn is_pet_visible(app: AppHandle) -> Result<bool, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -3643,11 +3680,29 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
-            if cfg!(target_os = "windows") && window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    if let Some(pet_window) = window.app_handle().get_webview_window("pet") {
-                        let _ = pet_window.close();
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    #[cfg(target_os = "macos")]
+                    if NATIVE_PET.lock().map(|pet| pet.is_some()).unwrap_or(false) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        return;
                     }
+                    let _ = api;
+                    tools_window::close(window.app_handle());
+                    if let Some(overlay) = window.app_handle().get_webview_window("pet") {
+                        let _ = overlay.close();
+                    }
+                }
+            }
+        })
+        // The Windows and Linux pet is a webview; the macOS one is handled in pet_drop.
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let app = webview.app_handle().clone();
+                if webview.label() == "pet" && app.state::<toolbox::Toolbox>().drop_on_pet() {
+                    let drop = toolbox::PetDrop::Files(paths.clone());
+                    std::thread::spawn(move || toolbox::hold_pet_drop(&app, drop));
                 }
             }
         })
@@ -3658,10 +3713,34 @@ pub fn run() {
                 create_pet_settings_repository(app.handle()).map_err(std::io::Error::other)?;
             app.manage(repository.clone());
             app.manage(pet_settings.clone());
+            let toolbox = toolbox::create(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(toolbox);
+            tools_window::create(app.handle()).map_err(std::io::Error::other)?;
             spawn_reminder_scheduler(app.handle().clone(), repository, pet_settings);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            toolbox::get_toolbox,
+            toolbox::set_clipboard_monitoring,
+            toolbox::set_drop_on_pet,
+            toolbox::clear_toolbox_collection,
+            toolbox::remove_toolbox_item,
+            toolbox::save_picked_color,
+            toolbox::copy_toolbox_text,
+            toolbox::copy_toolbox_image,
+            toolbox::hold_image_files,
+            toolbox::hold_image_data,
+            toolbox::hold_image_url,
+            toolbox::drag_toolbox_image,
+            tools_window::get_toolbox_context,
+            tools_window::toggle_toolbox,
+            tools_window::open_toolbox,
+            tools_window::toolbox_ready,
+            tools_window::close_toolbox,
+            tools_window::update_toolbox_anchor,
+            tools_window::pick_screen_color,
+            tools_window::choose_held_images,
+            tools_window::take_toolbox_screenshot,
             show_pet,
             hide_pet,
             is_pet_visible,

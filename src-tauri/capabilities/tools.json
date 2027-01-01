@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet-tools",
+  "description": "The attached pet radial menu and local utility panels",
+  "windows": ["pet-tools"],
+  "permissions": ["core:default"]
+}

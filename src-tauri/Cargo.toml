@@ -1,6 +1,6 @@
 [package]
 name = "baalert"
-version = "0.2.1"
+version = "0.3.0"
 description = "A desktop pet that delivers animated reminders"
 authors = ["you"]
 edition = "2021"
@@ -26,9 +26,16 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+arboard = "3.6"
+csscolorparser = "0.8"
+drag = "2.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 
 # macOS: objc2 is already compiled as a Tauri transitive dep — same version, no conflicts.
 # raw-window-handle gives us the NSView pointer reliably without ns_window().
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.5"
 objc2 = "0.5"
 raw-window-handle = "0.6"
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "c9ec2130422200f0863b23dfdad02b133a529b07" }

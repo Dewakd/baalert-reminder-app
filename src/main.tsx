@@ -4,7 +4,7 @@ import App from "./App";
 
 // The non-macOS pet fallback runs inside a transparent Tauri window.
 const isPetMode =
-  new URLSearchParams(window.location.search).get("mode") === "pet";
+  ["pet", "tools"].includes(new URLSearchParams(window.location.search).get("mode") ?? "");
 
 if (isPetMode) {
   document.documentElement.style.background = "transparent";

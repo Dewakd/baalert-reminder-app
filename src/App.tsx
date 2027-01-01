@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import "./App.css";
+import PetTools from "./PetTools";
 import petIdle from "../src-tauri/resources/character/idle/Front_Idle_01.png";
 import chickIdle from "../src-tauri/resources/character-2/idle/Idle 1.png";
 import horizontalLogo from "../src-tauri/resources/branding/horizontal-logo.png";
@@ -514,12 +515,12 @@ function PetOverlay() {
       window.clearTimeout(releasePollTimer.current);
       releasePollTimer.current = undefined;
     }
-    const shouldOpenDashboard = openOnClick && !movedDuringDrag.current;
+    const shouldOpenTools = openOnClick && !movedDuringDrag.current;
     dragging.current = false;
     dragOriginPosition.current = undefined;
     setInteractionMotion(undefined);
     setLayoutRefresh((current) => current + 1);
-    if (shouldOpenDashboard) void invoke("open_dashboard");
+    if (shouldOpenTools) void invoke("toggle_toolbox");
   }, []);
 
   useEffect(() => {
@@ -585,6 +586,29 @@ function PetOverlay() {
       unlisten?.();
     };
   }, [appWindow]);
+
+  useEffect(() => {
+    if (!appWindow) return;
+    let active = true;
+    const syncAnchor = async () => {
+      try {
+        const [position, scale, monitor] = await Promise.all([
+          appWindow.outerPosition(), appWindow.scaleFactor(), currentMonitor(),
+        ]);
+        if (!active || !monitor) return;
+        const layout = windowLayout.current;
+        await invoke("update_toolbox_anchor", { anchor: {
+          x: position.x / scale + layout.petX, y: position.y / scale + layout.petY,
+          size: payload.petSize, workX: monitor.workArea.position.x / scale,
+          workY: monitor.workArea.position.y / scale,
+          workWidth: monitor.workArea.size.width / scale, workHeight: monitor.workArea.size.height / scale,
+        } });
+      } catch { /* The next update follows a monitor transition. */ }
+    };
+    void syncAnchor();
+    const timer = window.setInterval(() => void syncAnchor(), 100);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [appWindow, payload.petSize]);
 
   const startDrag = () => {
     if (!appWindow || dragging.current) return;
@@ -2983,6 +3007,7 @@ function Dashboard() {
   const [openOnStartup, setOpenOnStartup] = useState(false);
   const [startupBusy, setStartupBusy] = useState(false);
   const [startupError, setStartupError] = useState("");
+  const [petToolsError, setPetToolsError] = useState("");
   const [activeCharacterId, setActiveCharacterId] = useState(
     "builtin-baalert",
   );
@@ -3457,8 +3482,8 @@ function Dashboard() {
                   <div className="banner-control-info">
                     <h2>Desktop Pet</h2>
                     <p>
-                      Keep your character and its reminders visible above your
-                      workspace, including fullscreen apps.
+                      Click your pet for colors, clipboard history, and images.
+                      Drag it to keep it by your side.
                     </p>
                   </div>
                   <div className="toggle-wrapper">
@@ -3480,6 +3505,11 @@ function Dashboard() {
 
                 <div className="banner-preview-area">
                   <span className="preview-label">Preview</span>
+                  {petActive && <button type="button" className="pet-tools-launch"
+                    onClick={() => { setPetToolsError(""); void invoke("open_toolbox").catch(error => setPetToolsError(String(error))); }}>
+                    Open pet tools ↗
+                  </button>}
+                  {petToolsError && <p className="pet-tools-launch-error" role="alert">{petToolsError}</p>}
                   <div className="pet-preview pet-only-preview">
                     <img
                       src={activeCharacter?.previewDataUrl || petIdle}
@@ -3624,7 +3654,8 @@ function App() {
   const isPetMode =
     new URLSearchParams(window.location.search).get("mode") === "pet";
 
-  return isPetMode ? <PetOverlay /> : <Dashboard />;
+  const isToolsMode = new URLSearchParams(window.location.search).get("mode") === "tools";
+  return isToolsMode ? <PetTools /> : isPetMode ? <PetOverlay /> : <Dashboard />;
 }
 
 export default App;
