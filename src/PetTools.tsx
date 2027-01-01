@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, Camera, Check, ClipboardList, Copy, Eye, Grip, ImagePlus, Images,
+import { Camera, Check, ClipboardList, Copy, Grip, ImagePlus, Images,
   LayoutDashboard, Palette, Pause, Pipette, Play, Plus, Search, Trash2, X, type LucideIcon } from "lucide-react";
 import "./PetTools.css";
 
-type Page = "menu" | "color-menu" | "image-menu" | "colors" | "texts" | "held" | "recent";
+type Page = "texts" | "colors" | "held" | "recent";
 type TextEntry = { id: string; text: string; createdAt: number };
 type ColorEntry = TextEntry & { hex: string; ink: string };
 type ImageEntry = { id: string; name: string; thumbnail: string; width: number; height: number; source: string; createdAt: number };
@@ -24,13 +24,15 @@ function timeLabel(timestamp: number) {
   return `${today ? "Today" : date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} · ${date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
 }
 
-const pageTitles: Record<Page, string> = {
-  menu: "A little help?", "color-menu": "Pick color", "image-menu": "Image holder",
-  colors: "Colors picked", texts: "Clipboard history", held: "Hold images", recent: "Recent screenshots",
-};
+const TABS: { page: Page; label: string; title: string; icon: LucideIcon; color: string; hint: string }[] = [
+  { page: "texts", label: "Clipboard", title: "Clipboard history", icon: ClipboardList, color: "var(--yellow)", hint: "Click to copy" },
+  { page: "colors", label: "Colors", title: "Colors", icon: Palette, color: "var(--pink)", hint: "Click to copy" },
+  { page: "held", label: "Images", title: "Hold images", icon: Images, color: "var(--cyan)", hint: "Drag into any app" },
+  { page: "recent", label: "Screenshots", title: "Screenshots", icon: Camera, color: "var(--lime)", hint: "Drag into any app" },
+];
 
 export default function PetTools() {
-  const [page, setPage] = useState<Page>("menu");
+  const [page, setPage] = useState<Page>("texts");
   const pageRef = useRef(page);
   pageRef.current = page;
   const [history, setHistory] = useState<History>(emptyHistory);
@@ -72,15 +74,7 @@ export default function PetTools() {
 
   const close = useCallback(() => {
     if (native) void invoke("close_toolbox").catch(error => setNotice({ text: String(error), error: true }));
-    else setPage("menu");
   }, []);
-
-  const goBack = useCallback(() => {
-    if (pageRef.current === "menu") close();
-    else if (pageRef.current === "colors") setPage("color-menu");
-    else if (["held", "recent"].includes(pageRef.current)) setPage("image-menu");
-    else setPage("menu");
-  }, [close]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = context.darkMode ? "dark" : "light";
@@ -92,7 +86,6 @@ export default function PetTools() {
     setNotice(nextPageNotice.current);
     nextPageNotice.current = null;
     setDropActive(false);
-    requestAnimationFrame(() => surface.current?.querySelector<HTMLButtonElement>("button[data-autofocus]")?.focus());
   }, [page]);
 
   useEffect(() => {
@@ -125,7 +118,8 @@ export default function PetTools() {
     void appWindow.listen<Context>("toolbox-open", event => {
       setContext(event.payload);
       if (event.payload.dropError) showDropError(event.payload.dropError);
-      else { setPage("menu"); setNotice(null); }
+      else setNotice(null);
+      surface.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
       void refresh().catch(error);
     }).then(retain).catch(error);
     void appWindow.listen("toolbox-drop-saved", () => setNotice({ text: "Saved from your pet.", error: false })).then(retain).catch(error);
@@ -143,21 +137,22 @@ export default function PetTools() {
   // where the panel's own key handler no longer hears Escape.
   useEffect(() => {
     const onEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); goBack(); }
+      if (event.key === "Escape") { event.preventDefault(); close(); }
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [goBack]);
+  }, [close]);
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
-        && ["menu", "color-menu", "image-menu"].includes(page)) {
-      const buttons = Array.from(surface.current?.querySelectorAll<HTMLButtonElement>(".radial-choice") ?? []);
-      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-        : (index + (event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length;
-      buttons[next]?.focus(); event.preventDefault();
-    }
+  const onTabKey = (event: KeyboardEvent<HTMLElement>) => {
+    const index = TABS.findIndex(tab => tab.page === page);
+    const last = TABS.length - 1;
+    const next = event.key === "ArrowRight" ? (index === last ? 0 : index + 1)
+      : event.key === "ArrowLeft" ? (index === 0 ? last : index - 1)
+      : event.key === "Home" ? 0 : event.key === "End" ? last : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    setPage(TABS[next].page);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next].focus();
   };
 
   const copyText = (entry: TextEntry) => void run(async () => {
@@ -183,7 +178,7 @@ export default function PetTools() {
   });
 
   const importFiles = (files: File[]) => void run(async () => {
-    if (files.length === 0) throw new Error("Drop an image file here, or copy the image and find it in Recent screenshots.");
+    if (files.length === 0) throw new Error("Drop an image file here, or copy the image and find it in Screenshots.");
     if (files.length + history.heldImages.length > HELD_LIMIT) throw new Error(`There is room for ${HELD_LIMIT} images. Remove an image or choose fewer files.`);
     for (const file of files) {
       if (file.size > 40 * 1024 * 1024) throw new Error(`${file.name} is too large (40 MB maximum).`);
@@ -209,7 +204,7 @@ export default function PetTools() {
     const imageUrl = html ? new DOMParser().parseFromString(html, "text/html").querySelector("img")?.getAttribute("src") : null;
     const uri = event.dataTransfer.getData("text/uri-list").split(/\r?\n/).find(line => line && !line.startsWith("#"));
     const url = imageUrl || uri;
-    if (!url) { setNotice({ text: "Drop an image file here, or copy the image and find it in Recent screenshots.", error: true }); return; }
+    if (!url) { setNotice({ text: "Drop an image file here, or copy the image and find it in Screenshots.", error: true }); return; }
     void run(async () => {
       await invoke("hold_image_url", { url });
       setPage("held");
@@ -223,58 +218,43 @@ export default function PetTools() {
   };
   const clear = () => void run(() => invoke("clear_toolbox_collection", { collection: page }), "All items cleared.");
   const imageEntries = page === "held" ? history.heldImages : history.recentImages;
-  const isMenu = ["menu", "color-menu", "image-menu"].includes(page);
+  const tab = TABS.find(item => item.page === page)!;
   const count = page === "texts" ? history.texts.length : page === "colors" ? history.colors.length : imageEntries.length;
 
 
-  return <main ref={surface} className={`pet-tools tools-${anchor.side} ${isMenu ? "tools-menu" : "tools-list"}`}
-    style={{ "--connector-y": `${anchor.y}px` } as CSSProperties} onKeyDown={onKeyDown}
+  return <main ref={surface} className={`pet-tools tools-${anchor.side}`}
+    style={{ "--connector-y": `${anchor.y}px` } as CSSProperties}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDropActive(true); }}
     onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropActive(false); }}
     onDrop={receiveDrop}>
-    <section className="tools-surface" aria-label={pageTitles[page]}>
+    <section className="tools-surface" aria-label="Pet tools">
       <header className="tools-header">
-        {page !== "menu" && <button className="tools-icon-button" onClick={goBack} aria-label="Back"><ArrowLeft size={17} /></button>}
-        <div className="tools-heading"><span className="tools-eyebrow">BAALERT · YOUR POCKET TOOLS</span><h1>{pageTitles[page]}</h1></div>
-        <button className="tools-icon-button tools-close" onClick={close} aria-label="Close tools"><X size={17} /></button>
+        <div className="tools-tabs" role="tablist" aria-label="Pet tools" onKeyDown={onTabKey}>
+          {TABS.map(({ page: id, label, icon: Icon, color }) => <button key={id} type="button" role="tab" id={`tools-tab-${id}`}
+            aria-selected={page === id} aria-controls="tools-panel" tabIndex={page === id ? 0 : -1} className="tools-tab"
+            style={{ "--tab-color": color } as CSSProperties} onClick={() => setPage(id)}><Icon size={17} /><span>{label}</span></button>)}
+        </div>
+        <button className="tools-icon-button" onClick={() => void run(() => native ? invoke("open_dashboard") : Promise.resolve())} disabled={busy} aria-label="Open dashboard" title="Open dashboard"><LayoutDashboard size={16} /></button>
+        <button className="tools-icon-button" onClick={close} aria-label="Close tools" title="Close"><X size={17} /></button>
       </header>
 
-      {isMenu ? <>
-        <div className={`radial-menu ${page !== "menu" ? "radial-submenu" : ""}`} aria-label={pageTitles[page]}>
-          <div className="radial-orbit" />
-          <button className="radial-center" onClick={page === "menu" ? close : goBack} aria-label={page === "menu" ? "Close menu" : "Back to main menu"}>
-            {page === "color-menu" ? <Palette size={27} /> : page === "image-menu" ? <Images size={27} /> : <span className="tools-spark">✳</span>}
-          </button>
-          {page === "menu" ? <>
-            <RadialChoice disabled={busy} label="Dashboard" detail="Your home base" icon={LayoutDashboard} color="var(--purple)" position="top" action={() => void run(() => native ? invoke("open_dashboard") : Promise.resolve())} />
-            <RadialChoice disabled={busy} label="Pick color" detail={`${history.colors.length} saved`} icon={Pipette} color="var(--pink)" position="right" action={() => setPage("color-menu")} />
-            <RadialChoice disabled={busy} label="Clipboard history" detail="Copied text" icon={ClipboardList} color="var(--yellow)" position="bottom" action={() => setPage("texts")} />
-            <RadialChoice disabled={busy} label="Image holder" detail={`${history.heldImages.length}/${HELD_LIMIT} held`} icon={Images} color="var(--cyan)" position="left" action={() => setPage("image-menu")} />
-          </> : page === "color-menu" ? <>
-            <RadialChoice disabled={busy} label="Pick a color" detail="Anywhere on screen" icon={Pipette} color="var(--pink)" position="top" action={pickColor} />
-            <RadialChoice disabled={busy} label="View colors" detail={`${history.colors.length} colors picked`} icon={Eye} color="var(--lime)" position="bottom" action={() => setPage("colors")} />
-          </> : <>
-            <RadialChoice disabled={busy} label="Hold images" detail={`${history.heldImages.length}/${HELD_LIMIT} · drop & reuse`} icon={ImagePlus} color="var(--cyan)" position="top" action={() => setPage("held")} />
-            <RadialChoice disabled={busy} label="Recent screenshots" detail={`${history.recentImages.length}/5 recent images`} icon={Camera} color="var(--yellow)" position="bottom" action={() => setPage("recent")} />
-          </>}
-        </div>
-        <p className="tools-menu-hint">A few useful things, always by your side.</p>
-      </> : <>
+      <div className="tools-panel" role="tabpanel" id="tools-panel" aria-labelledby={`tools-tab-${page}`}>
         <div className="tools-toolbar">
-          <span>{count}{page === "held" ? `/${HELD_LIMIT} images` : page === "recent" ? "/5 images" : " saved"}</span>
+          <h1>{tab.title} <span>{count}{page === "held" ? `/${HELD_LIMIT}` : ""}</span></h1>
           <div>
-            {page === "colors" && <button onClick={pickColor} disabled={busy} data-autofocus><Pipette size={14} /> Pick</button>}
-            {page === "recent" && <button onClick={() => void run(() => invoke("take_toolbox_screenshot"))} disabled={busy} data-autofocus><Camera size={14} /> Take screenshot</button>}
-            {page === "held" && <button onClick={chooseImages} disabled={busy || count >= HELD_LIMIT} data-autofocus><Plus size={14} /> Add</button>}
-            {page === "texts" && <button onClick={() => void run(() => invoke("set_clipboard_monitoring", { enabled: !history.monitoring }))} disabled={busy} data-autofocus>
+            {page === "colors" && <button onClick={pickColor} disabled={busy}><Pipette size={14} /> Pick</button>}
+            {page === "recent" && <button onClick={() => void run(() => invoke("take_toolbox_screenshot"))} disabled={busy}><Camera size={14} /> Capture</button>}
+            {page === "held" && <button onClick={chooseImages} disabled={busy || count >= HELD_LIMIT}><Plus size={14} /> Add</button>}
+            {page === "texts" && <button onClick={() => void run(() => invoke("set_clipboard_monitoring", { enabled: !history.monitoring }))} disabled={busy}>
               {history.monitoring ? <Pause size={14} /> : <Play size={14} />}{history.monitoring ? "Pause" : "Resume"}</button>}
-            <button onClick={clear} disabled={busy || count === 0}><Trash2 size={13} /> Clear all</button>
+            <button onClick={clear} disabled={busy || count === 0} title="Clear all"><Trash2 size={14} /> Clear</button>
           </div>
         </div>
 
         {page === "held" && <button type="button" role="switch" aria-checked={history.dropOnPet} className="tools-switch" disabled={busy}
+          title="When on, images you drag onto your pet are saved here"
           onClick={() => void run(() => invoke("set_drop_on_pet", { enabled: !history.dropOnPet }))}>
-          <span><strong>Drop images on your pet</strong><small>{history.dropOnPet ? "On · drag an image onto your pet to save it here" : "Off · only this panel accepts images"}</small></span>
+          <strong>Drop images on your pet</strong>
           <i aria-hidden="true" />
         </button>}
 
@@ -289,7 +269,7 @@ export default function PetTools() {
         </div>}
 
         {page === "texts" && <div className="tools-history tools-text-history">
-          {history.texts.length === 0 ? <Empty icon={ClipboardList} title="Copy now. Find it later." text="Copied text lives here. Colors also join your palette; images go to Recent screenshots." />
+          {history.texts.length === 0 ? <Empty icon={ClipboardList} title="Copy now. Find it later." text="Copied text lives here. Colors also join your palette; images go to Screenshots." />
           : history.texts.filter(entry => entry.text.toLowerCase().includes(query.toLowerCase())).map(entry =>
             <div className="tools-text-row" key={entry.id}>
               <button className="tools-copy-text" onClick={() => copyText(entry)} disabled={busy} title="Copy full text">
@@ -300,12 +280,12 @@ export default function PetTools() {
           {history.texts.length > 0 && !history.texts.some(entry => entry.text.toLowerCase().includes(query.toLowerCase())) && <p className="tools-no-results">No matching text.</p>}
         </div>}
 
-        {(page === "held" || page === "recent") && <div className="tools-image-list tools-history">
+        {(page === "held" || page === "recent") && <div className={`tools-history ${page === "held" ? "tools-image-grid" : "tools-image-list"}`}>
           {imageEntries.length === 0 ? <Empty icon={page === "held" ? ImagePlus : Camera}
             title={page === "held" ? "Drop it. Keep it handy." : "Your latest captures, together."}
             text={page === "held" ? `Drop up to ${HELD_LIMIT} images here. Drag them into other apps as often as you like.` : "Take a screenshot here, or copy any image to your clipboard. Your newest 5 appear automatically."} />
-          : imageEntries.map(entry => <article key={entry.id} className="tools-image-row">
-            <button className="tools-image-drag" aria-label={`Drag ${entry.name} to another app`} title="Drag to another app · your image stays here" disabled={busy}
+          : imageEntries.map(entry => <article key={entry.id} className="tools-image">
+            <button className="tools-image-drag" aria-label={`Drag ${entry.name} to another app`} title={`${entry.name}\nDrag to another app. Your image stays here.`} disabled={busy}
               onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); dragOrigin.current = { id: entry.id, x: event.clientX, y: event.clientY }; } }}
               onPointerUp={() => { dragOrigin.current = null; }}
               onPointerCancel={() => { dragOrigin.current = null; }}
@@ -316,24 +296,20 @@ export default function PetTools() {
                 event.currentTarget.releasePointerCapture(event.pointerId);
                 void run(() => invoke("drag_toolbox_image", { collection: page, id: entry.id }));
               }}>
-              <img src={entry.thumbnail} alt={entry.name} draggable={false} /><span><Grip size={13} /> Drag</span>
+              <img src={entry.thumbnail} alt={entry.name} draggable={false} />{page === "recent" && <span><Grip size={13} /> Drag</span>}
             </button>
-            <div className="tools-image-detail"><strong title={entry.name}>{entry.name}</strong><small>{entry.width} × {entry.height} · {entry.source === "screenshot" ? "Screenshot" : entry.source === "clipboard" ? "Clipboard" : "Held"}</small><time dateTime={new Date(entry.createdAt).toISOString()}>{timeLabel(entry.createdAt)}</time></div>
+            {page === "recent" && <div className="tools-image-detail"><strong title={entry.name}>{entry.name}</strong><small>{entry.width} × {entry.height}</small><time dateTime={new Date(entry.createdAt).toISOString()}>{timeLabel(entry.createdAt)}</time></div>}
             <div className="tools-image-actions"><button className="tools-icon-button" title="Copy image" aria-label={`Copy ${entry.name}`} disabled={busy}
               onClick={() => void run(async () => { await invoke("copy_toolbox_image", { collection: page, id: entry.id }); setCopied(entry.id); }, "Image copied.")}>
               {copied === entry.id ? <Check size={14} /> : <Copy size={14} />}</button>
               <button className="tools-icon-button" title="Remove image" aria-label={`Remove ${entry.name}`} disabled={busy} onClick={() => remove(page, entry.id)}><X size={14} /></button></div>
           </article>)}
-          {page === "held" && imageEntries.length > 0 && imageEntries.length < HELD_LIMIT && <button className="tools-drop-more" onClick={chooseImages} disabled={busy}><Plus size={15} /> Drop or add {HELD_LIMIT - imageEntries.length} more</button>}
+          {page === "held" && imageEntries.length > 0 && imageEntries.length < HELD_LIMIT && <button className="tools-add-tile" onClick={chooseImages} disabled={busy} aria-label="Add images" title="Add images"><Plus size={20} /></button>}
         </div>}
-        <p className="tools-list-hint">{page === "held" ? "Drag to reuse. Your images stay until you remove them."
-          : page === "recent" ? "Newest 5 · Drag to reuse, or click the copy button."
-          : page === "colors" ? "Click a color to copy · Scroll for more"
-          : "Click to copy the full text · 100 most recent entries"}</p>
-      </>}
+      </div>
 
-      <footer className="tools-footer"><span className={`tools-status-dot ${!history.monitoring ? "paused" : ""}`} />
-        {history.monitoring ? "Saved on this device" : "Clipboard capture paused"}<span className="tools-shortcut">esc to {page === "menu" ? "close" : "go back"}</span></footer>
+      <footer className="tools-footer">{history.monitoring || page === "held" ? tab.hint : <><span className="tools-status-dot" /> Clipboard capture paused</>}
+        <span className="tools-shortcut">Esc to close</span></footer>
     </section>
     {dropActive && <div className="tools-drop-overlay"><ImagePlus size={30} /><strong>{history.heldImages.length >= HELD_LIMIT ? "Image holder is full" : "Drop to hold"}</strong><span>{history.heldImages.length}/{HELD_LIMIT} images held</span></div>}
     {(notice || history.captureError) && <div className={`tools-notice ${notice?.error || (!notice && history.captureError) ? "tools-error" : ""}`} role={notice?.error ? "alert" : "status"}>
@@ -346,12 +322,3 @@ export default function PetTools() {
 function Empty({ icon: Icon, title, text }: { icon: LucideIcon; title: string; text: string }) {
   return <div className="tools-empty"><div><Icon size={29} /></div><h2>{title}</h2><p>{text}</p></div>;
 }
-
-function RadialChoice({ label, detail, icon: Icon, color, position, action, disabled }: {
-    label: string; detail: string; icon: LucideIcon; color: string; position: string; action: () => void; disabled: boolean;
-  }) {
-    return <button className={`radial-choice radial-${position}`} style={{ "--choice-color": color } as CSSProperties}
-      onClick={action} disabled={disabled} data-autofocus={position === "top" ? true : undefined}>
-      <Icon size={23} strokeWidth={2.2} /><strong>{label}</strong><span>{detail}</span>
-    </button>;
-  }

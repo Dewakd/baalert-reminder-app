@@ -852,7 +852,7 @@ pub async fn hold_image_url(
     } else {
         let url = reqwest::Url::parse(&url).map_err(|_| "Drop an image file or image URL.")?;
         if !matches!(url.scheme(), "https" | "http") {
-            return Err("This app cannot share that image directly. Copy the image, then find it in Recent screenshots.".into());
+            return Err("This app cannot share that image directly. Copy the image, then find it in Screenshots.".into());
         }
         let name = url
             .path_segments()
@@ -866,7 +866,7 @@ pub async fn hold_image_url(
             .map_err(|e| e.to_string())?;
         let mut response = client.get(url).send().await
             .and_then(|r| r.error_for_status())
-            .map_err(|_| "Could not download this image. Copy the image instead, then find it in Recent screenshots.")?;
+            .map_err(|_| "Could not download this image. Copy the image instead, then find it in Screenshots.")?;
         if response
             .content_length()
             .is_some_and(|size| size > MAX_IMAGE_BYTES)

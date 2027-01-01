@@ -2,12 +2,15 @@
 
 ## 0.3.0
 
-- Replace the pet's dashboard shortcut with a radial tools menu.
+- Replace the pet's dashboard shortcut with a tabbed tools panel: Clipboard,
+  Colors, Images, and Screenshots.
+- Split Settings into Pet, Bubble, Sound, and General tabs, and tidy every page
+  around one card style with larger text.
 - Add screen color picking and a scrollable color history with swatch backgrounds
   and click-to-copy codes.
 - Add persistent clipboard text history, search, pause, removal, and clear all.
   Recognized color codes appear in both text and color history; copied images
-  appear only in Recent screenshots.
+  appear only in Screenshots.
 - Add a 15-image holder with file drop, file selection, reusable native drag
   out, copy, removal, and clear all.
 - Add an optional switch that saves images dropped directly on the pet.

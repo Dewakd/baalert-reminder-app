@@ -5,24 +5,23 @@ interrupting your workflow. It is built with Tauri, React, and TypeScript.
 
 ## Pet tools · 0.3.0
 
-Click the pet to open its radial menu. Dragging still moves the pet. The menu and
-its attached panels stay above other apps, including macOS fullscreen spaces.
+Click the pet to open its tools. Dragging still moves the pet. The attached panel
+stays above other apps, including macOS fullscreen spaces, and has four tabs. The
+dashboard button beside them opens the main window.
 
-- **Dashboard** opens the main window.
-- **Pick color** opens a screen eyedropper or your saved colors. Click a color
-  row to copy its original code. The list shows about five rows and scrolls.
-- **Clipboard history** keeps recent copied text, with search, copy, remove,
+- **Clipboard** keeps recent copied text, with search, copy, remove,
   clear, and a pause switch. Complete CSS color values also appear in colors:
   hex, RGB/RGBA, HSL/HSLA, HWB, Lab/LCH, OKLab/OKLCH, and named colors.
-- **Image holder** has two separate collections. **Hold images** keeps up to
-  15 images you add or drop onto any part of the tools panel. Turn on **Drop
-  images on your pet** to drop them straight onto the pet too. Image files and
-  browser image links are supported. Drag a thumbnail into another app as many
-  times as you need; the held copy stays in Baalert. **Recent screenshots** keeps
-  the latest five captures or copied images, with timestamps. Both collections
-  have individual remove and clear-all controls.
+- **Colors** lists your saved colors. **Pick** opens a screen eyedropper. Click a
+  color row to copy its original code.
+- **Images** holds up to 15 images you add or drop onto any part of the tools
+  panel. Turn on **Drop images on your pet** to drop them straight onto the pet
+  too. Image files and browser image links are supported. Drag a thumbnail into another app as many
+  times as you need; the held copy stays in Baalert.
+- **Screenshots** keeps the latest five captures or copied images, with
+  timestamps.
 
-Use **Take screenshot** in Recent screenshots to select a region on macOS or open
+Use **Capture** in Screenshots to select a region on macOS or open
 Windows Snipping Tool. Screenshots copied using the system screenshot tool also
 arrive automatically while clipboard capture is enabled. On macOS, hold Control
 with the screenshot shortcut to copy the capture. Baalert does not watch or scan

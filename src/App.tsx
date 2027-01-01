@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type KeyboardEvent,
   useCallback,
   useEffect,
   useRef,
@@ -881,6 +882,12 @@ const BUILTIN_CHICK_CHARACTER: CharacterPack = {
   totalFrames: 22,
 };
 
+function intervalLabel({ intervalValue, intervalUnit }: Reminder) {
+  return intervalValue === 1
+    ? `Every ${intervalUnit.slice(0, -1)}`
+    : `Every ${intervalValue} ${intervalUnit}`;
+}
+
 function nextRunLabel(reminder: Reminder) {
   if (!reminder.enabled) return "Paused";
 
@@ -1350,7 +1357,7 @@ function RemindersPage({
               <div className="reminder-item-footer">
                 <div className="reminder-schedule">
                   <strong>
-                    Every {reminder.intervalValue} {reminder.intervalUnit}
+                    {intervalLabel(reminder)}
                   </strong>
                   <span>{nextRunLabel(reminder)}</span>
                   <small>{reminderDurationLabel(reminder.visibleForSeconds)}</small>
@@ -1605,6 +1612,14 @@ function RemindersPage({
   );
 }
 
+const SETTINGS_TABS = [
+  { id: "pet", label: "Pet" },
+  { id: "bubble", label: "Bubble" },
+  { id: "sound", label: "Sound" },
+  { id: "general", label: "General" },
+] as const;
+type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
+
 type UpdateStatus =
   | "idle"
   | "checking"
@@ -1823,6 +1838,7 @@ function SettingsPage({
   } | null>(null);
   const [newCharacterOpen, setNewCharacterOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("pet");
   const [customAnimationCharacterId, setCustomAnimationCharacterId] = useState<
     string | null
   >(null);
@@ -1846,9 +1862,6 @@ function SettingsPage({
   const activeCharacter =
     characters.find((character) => character.id === activeCharacterId) ??
     characters[0];
-  const bubblePreviewWidth = Math.round(
-    240 + ((draftBubbleCustomization.width - 280) / 240) * 130,
-  );
   const bubblePreviewMessage =
     draftBubbleCustomization.textMode === "limit"
       ? limitTextCharacters(
@@ -2049,6 +2062,21 @@ function SettingsPage({
     }
   }
 
+  function handleTabKey(event: KeyboardEvent<HTMLDivElement>) {
+    const index = SETTINGS_TABS.findIndex((tab) => tab.id === settingsTab);
+    const last = SETTINGS_TABS.length - 1;
+    const next =
+      event.key === "ArrowRight" ? (index === last ? 0 : index + 1)
+      : event.key === "ArrowLeft" ? (index === 0 ? last : index - 1)
+      : event.key === "Home" ? 0
+      : event.key === "End" ? last
+      : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    setSettingsTab(SETTINGS_TABS[next].id);
+    event.currentTarget.querySelectorAll("button")[next].focus();
+  }
+
   return (
     <div className="settings-page">
       {view === "characters" && characterAnimationPreview && (
@@ -2060,15 +2088,44 @@ function SettingsPage({
       )}
       {view === "settings" && (
         <>
-          <section className="pet-size-tool">
+          <div
+            className="settings-tabs"
+            role="tablist"
+            aria-label="Settings"
+            onKeyDown={handleTabKey}
+          >
+            {SETTINGS_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${tab.id}`}
+                aria-selected={settingsTab === tab.id}
+                aria-controls="settings-panel"
+                tabIndex={settingsTab === tab.id ? 0 : -1}
+                className={`settings-tab ${tab.id}`}
+                onClick={() => setSettingsTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className={`settings-panel ${settingsTab}`}
+            role="tabpanel"
+            id="settings-panel"
+            aria-labelledby={`settings-tab-${settingsTab}`}
+          >
+      {settingsTab === "pet" && <section>
         <div className="reminder-section-heading">
           <div>
             <h2>Pet size</h2>
             <p>Saved size is used by the desktop pet and reminder alerts.</p>
           </div>
-          <span>{petSize}px</span>
         </div>
 
+        <div className="pet-size-body">
         <div className="pet-size-preview">
           <img
             src={activeCharacter?.previewDataUrl || petIdle}
@@ -2077,13 +2134,15 @@ function SettingsPage({
           />
         </div>
 
+        <div>
         <div className="pet-size-slider-header">
-          <span>Small</span>
-          <span>Large</span>
+          <span>Size</span>
+          <strong>{petSize}px</strong>
         </div>
         <input
           className="pet-size-slider"
           type="range"
+          aria-label="Pet size"
           min={96}
           max={224}
           step={8}
@@ -2117,23 +2176,26 @@ function SettingsPage({
             </button>
           ))}
         </div>
-      </section>
+        </div>
+        </div>
+      </section>}
 
-      <section className="bubble-style-tool">
+      {settingsTab === "bubble" && <section>
         <div className="reminder-section-heading">
           <div>
-            <h2>Bubble customization</h2>
-            <p>Set the reminder bubble color, text layout, and dimensions.</p>
+            <h2>Reminder bubble</h2>
+            <p>Choose its color, text layout, and size.</p>
           </div>
-          <span
-            className="current-style-chip custom-color-chip"
-            style={{
-              background: draftBubbleCustomization.color,
-              color: bubbleInkColor(draftBubbleCustomization.color),
+          <button
+            className="bubble-reset-button"
+            type="button"
+            onClick={() => {
+              setDraftBubbleCustomization(DEFAULT_BUBBLE_CUSTOMIZATION);
+              void onBubbleCustomizationChange(DEFAULT_BUBBLE_CUSTOMIZATION);
             }}
           >
-            {draftBubbleCustomization.color}
-          </span>
+            Reset bubble
+          </button>
         </div>
 
         <div className="bubble-style-preview">
@@ -2144,7 +2206,7 @@ function SettingsPage({
           <div
             className={`bubble-theme-preview bubble-preview-${draftBubbleCustomization.textMode}`}
             style={{
-              width: bubblePreviewWidth,
+              width: draftBubbleCustomization.width,
               maxWidth: "calc(100% - 88px)",
               background: draftBubbleCustomization.color,
               color: bubbleInkColor(draftBubbleCustomization.color),
@@ -2309,29 +2371,18 @@ function SettingsPage({
               }
             />
           </label>
-
-          <button
-            className="bubble-reset-button"
-            type="button"
-            onClick={() => {
-              setDraftBubbleCustomization(DEFAULT_BUBBLE_CUSTOMIZATION);
-              void onBubbleCustomizationChange(DEFAULT_BUBBLE_CUSTOMIZATION);
-            }}
-          >
-            Reset bubble
-          </button>
         </div>
-      </section>
+      </section>}
 
-      <section className="sound-settings-tool">
-        <div className="reminder-section-heading sound-settings-heading">
+      {settingsTab === "sound" && <section>
+        <div className="reminder-section-heading">
           <div>
             <h2>Sound cues</h2>
             <p>Play a cue with reminders that have sound enabled.</p>
           </div>
           <div className="toggle-wrapper">
             <span className={`toggle-label ${soundEnabled ? "on" : ""}`}>
-              {soundEnabled ? "ON" : "OFF"}
+              {soundEnabled ? "On" : "Off"}
             </span>
             <label className="toggle" title="Toggle all reminder sounds">
               <input
@@ -2395,7 +2446,7 @@ function SettingsPage({
             disabled={soundBusy}
             onClick={() => soundInputRef.current?.click()}
           >
-            {soundBusy ? "Importing..." : "+ Add local sound"}
+            {soundBusy ? "Importing..." : "+ Add sound"}
           </button>
           <input
             ref={soundInputRef}
@@ -2448,17 +2499,18 @@ function SettingsPage({
             </article>
           ))}
         </div>
-      </section>
+      </section>}
 
-          <section className="startup-settings-tool">
-            <div className="reminder-section-heading startup-settings-heading">
+      {settingsTab === "general" && <>
+          <section>
+            <div className="reminder-section-heading">
               <div>
                 <h2>Open on startup</h2>
                 <p>Launch Baalert automatically when you sign in.</p>
               </div>
               <div className="toggle-wrapper">
                 <span className={`toggle-label ${openOnStartup ? "on" : ""}`}>
-                  {startupBusy ? "..." : openOnStartup ? "ON" : "OFF"}
+                  {startupBusy ? "..." : openOnStartup ? "On" : "Off"}
                 </span>
                 <label className="toggle" title="Toggle launch at startup">
                   <input
@@ -2480,6 +2532,8 @@ function SettingsPage({
           </section>
 
           <AppUpdateTool />
+      </>}
+          </div>
         </>
       )}
 
@@ -2489,7 +2543,7 @@ function SettingsPage({
         <div className="character-library-heading">
           <div>
             <h2>Character library</h2>
-            <p>{characters.length} characters stored on this device</p>
+            <p>{characters.length} on this device. Every animation is optional.</p>
           </div>
           <div className="character-library-actions">
             <button
@@ -2509,7 +2563,7 @@ function SettingsPage({
                 setNewCharacterOpen(true);
               }}
             >
-              {characterBusy ? "Working..." : "+ Add local character"}
+              {characterBusy ? "Working..." : "+ Add character"}
             </button>
           </div>
           <input
@@ -2524,14 +2578,6 @@ function SettingsPage({
             hidden
             onChange={(event) => void handleAnimationFolder(event)}
           />
-        </div>
-
-        <div className="animation-requirements">
-          <span>Idle slot</span>
-          <span>Run left slot</span>
-          <span>Run right slot</span>
-          <span>Hover slot</span>
-          <span>All optional</span>
         </div>
 
         {(localImportError || characterError) && (
@@ -2746,15 +2792,6 @@ function SettingsPage({
                     </div>
                   )}
                   <div className="character-card-footer">
-                    <span>
-                      {character.isReady
-                        ? `${character.animations.length} ${
-                            character.animations.length === 1
-                              ? "animation"
-                              : "animations"
-                          } available`
-                        : "Add any animation to use"}
-                    </span>
                     <div className="character-card-actions">
                       {!character.isBuiltin && (
                         <button
@@ -2766,7 +2803,7 @@ function SettingsPage({
                             setCustomAnimationCharacterId(character.id);
                           }}
                         >
-                          + Custom animation
+                          + Animation
                         </button>
                       )}
                       <button
@@ -2943,7 +2980,7 @@ function SettingsPage({
                 <li>
                   <b>1</b>
                   <span>
-                    Click <strong>Add local character</strong> and name it.
+                    Click <strong>Add character</strong> and name it.
                   </span>
                 </li>
                 <li>
@@ -2964,7 +3001,7 @@ function SettingsPage({
                 <li>
                   <b>4</b>
                   <span>
-                    Use <strong>+ Custom animation</strong> for reminder-only
+                    Use <strong>+ Animation</strong> for reminder-only
                     actions. Existing animations can be previewed, replaced, or
                     deleted from the card.
                   </span>
@@ -3389,11 +3426,11 @@ function Dashboard() {
           <img src={horizontalLogo} alt="Baalert" />
         </div>
 
-        <span className="nav-section-label">Main</span>
-
         {navItems.map(({ icon: Icon, ...item }) => (
-          <div
+          <button
+            type="button"
             key={item.id}
+            aria-current={activePage === item.id ? "page" : undefined}
             className={`nav-item ${activePage === item.id ? "active" : ""}`}
             onClick={() => setActivePage(item.id)}
           >
@@ -3404,7 +3441,7 @@ function Dashboard() {
             {item.badge && (
               <span className="nav-badge">{item.badge}</span>
             )}
-          </div>
+          </button>
         ))}
       </aside>
 
@@ -3441,7 +3478,7 @@ function Dashboard() {
             </button>
             <div className="status-pill">
               <span className={`dot ${petActive ? "" : "inactive"}`} />
-              {petActive ? "Pet Active" : "Pet Off"}
+              {petActive ? "Pet on" : "Pet off"}
             </div>
           </div>
         </div>
@@ -3453,89 +3490,117 @@ function Dashboard() {
               {/* Stats Row */}
               <div className="stats-row">
                 <div className="stat-card">
-                  <div className="stat-label">Today's Events</div>
+                  <div className="stat-label">Today's events</div>
                   <div className="stat-value accent">4</div>
                   <div className="stat-sub">Next in 2 hours</div>
                 </div>
                 <div className="stat-card">
-                  <div className="stat-label">Reminders Set</div>
+                  <div className="stat-label">Reminders set</div>
                   <div className="stat-value">{dashboardReminders.length}</div>
                   <div className="stat-sub">
                     {activeReminderCount} currently active
                   </div>
                 </div>
                 <div className="stat-card">
-                  <div className="stat-label">Alerts Sent</div>
+                  <div className="stat-label">Alerts sent</div>
                   <div className="stat-value success">12</div>
                   <div className="stat-sub">This week</div>
                 </div>
                 <div className="stat-card">
-                  <div className="stat-label">Missed Events</div>
+                  <div className="stat-label">Missed events</div>
                   <div className="stat-value warning">0</div>
                   <div className="stat-sub">All caught up 🎉</div>
                 </div>
               </div>
 
-              {/* Desktop Pet Control */}
-              <div className="banner-control-card">
-                <div className="banner-control-header">
-                  <div className="banner-control-info">
-                    <h2>Desktop Pet</h2>
-                    <p>
-                      Click your pet for colors, clipboard history, and images.
-                      Drag it to keep it by your side.
-                    </p>
-                  </div>
-                  <div className="toggle-wrapper">
-                    <span className={`toggle-label ${petActive ? "on" : ""}`}>
-                      {loading ? "..." : petActive ? "ON" : "OFF"}
-                    </span>
-                    <label className="toggle" id="pet-toggle">
-                      <input
-                        type="checkbox"
-                        checked={petActive}
-                        disabled={loading}
-                        onChange={(e) => handlePetToggle(e.target.checked)}
-                      />
-                      <div className="toggle-track" />
-                      <div className="toggle-thumb" />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="banner-preview-area">
-                  <span className="preview-label">Preview</span>
-                  {petActive && <button type="button" className="pet-tools-launch"
-                    onClick={() => { setPetToolsError(""); void invoke("open_toolbox").catch(error => setPetToolsError(String(error))); }}>
-                    Open pet tools ↗
-                  </button>}
-                  {petToolsError && <p className="pet-tools-launch-error" role="alert">{petToolsError}</p>}
-                  <div className="pet-preview pet-only-preview">
+              <div className="dashboard-grid">
+                <section className="dashboard-card">
+                  <header className="card-band">
+                    <h2>Desktop pet</h2>
+                    <div className="toggle-wrapper">
+                      <span className={`toggle-label ${petActive ? "on" : ""}`}>
+                        {loading ? "..." : petActive ? "On" : "Off"}
+                      </span>
+                      <label className="toggle" id="pet-toggle">
+                        <input
+                          type="checkbox"
+                          aria-label="Show desktop pet"
+                          checked={petActive}
+                          disabled={loading}
+                          onChange={(e) => handlePetToggle(e.target.checked)}
+                        />
+                        <div className="toggle-track" />
+                        <div className="toggle-thumb" />
+                      </label>
+                    </div>
+                  </header>
+                  <div className="pet-preview">
                     <img
                       src={activeCharacter?.previewDataUrl || petIdle}
                       alt="Character preview"
                       style={{
-                        width: Math.round(petSize * 0.55),
-                        height: Math.round(petSize * 0.55),
+                        width: Math.round(petSize * 0.8),
+                        height: Math.round(petSize * 0.8),
                       }}
                     />
                   </div>
-                </div>
-              </div>
+                  <div className="dashboard-card-footer">
+                    <p>
+                      Click your pet for its tools. Drag it to move it.
+                    </p>
+                    {petToolsError && <p className="reminder-error" role="alert">{petToolsError}</p>}
+                    {petActive && <button type="button" className="card-button"
+                      onClick={() => { setPetToolsError(""); void invoke("open_toolbox").catch(error => setPetToolsError(String(error))); }}>
+                      Open pet tools
+                    </button>}
+                  </div>
+                </section>
 
-              {/* Bottom grid */}
-              <div className="content-grid">
-                {/* Upcoming Events */}
-                <div className="placeholder-card">
-                  <h3>
-                    <span>📅</span> Upcoming Events
-                    <span className="coming-soon-badge">Coming Soon</span>
-                  </h3>
-                  <p>
-                    Your calendar events will appear here once calendar
-                    integration is set up.
-                  </p>
-                  <div style={{ flex: 1 }}>
+                <section className="dashboard-card">
+                  <header className="card-band pink">
+                    <h2>Reminders</h2>
+                  </header>
+                  <div className="dashboard-list">
+                    {dashboardReminders.length === 0 && (
+                      <div className="dashboard-reminder-empty">
+                        No reminders scheduled.
+                      </div>
+                    )}
+                    {dashboardReminders.slice(0, 5).map((reminder) => (
+                      <div className="event-row" key={reminder.id}>
+                        <span
+                          className={`dashboard-reminder-state ${
+                            reminder.enabled ? "" : "paused"
+                          }`}
+                        />
+                        <div className="event-info">
+                          <div className="event-title">{reminder.title}</div>
+                          <div className="event-time">
+                            {intervalLabel(reminder)}
+                            {" · "}
+                            {nextRunLabel(reminder)}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="dashboard-card-footer">
+                    <button
+                      type="button"
+                      className="card-button"
+                      onClick={() => setActivePage("reminders")}
+                    >
+                      Manage reminders
+                    </button>
+                  </div>
+                </section>
+
+                <section className="dashboard-card">
+                  <header className="card-band cyan">
+                    <h2>Events</h2>
+                    <span className="coming-soon-badge">Coming soon</span>
+                  </header>
+                  <div className="dashboard-list">
                     {placeholderEvents.map((ev, i) => (
                       <div className="event-row" key={i}>
                         <div
@@ -3550,52 +3615,10 @@ function Dashboard() {
                       </div>
                     ))}
                   </div>
-                </div>
-
-                {/* Reminders */}
-                <div
-                  className="placeholder-card reminder-dashboard-card"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setActivePage("reminders")}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      setActivePage("reminders");
-                    }
-                  }}
-                >
-                  <h3>
-                    <span>🔔</span> Reminders
-                  </h3>
-                  <p>
-                    Schedule repeating desktop-pet messages by minute or hour.
-                  </p>
-                  <div className="dashboard-reminder-list">
-                    {dashboardReminders.length === 0 && (
-                      <div className="dashboard-reminder-empty">
-                        No reminders scheduled.
-                      </div>
-                    )}
-                    {dashboardReminders.slice(0, 4).map((reminder) => (
-                      <div className="dashboard-reminder-row" key={reminder.id}>
-                        <span
-                          className={`dashboard-reminder-state ${
-                            reminder.enabled ? "" : "paused"
-                          }`}
-                        />
-                        <div>
-                          <strong>{reminder.title}</strong>
-                          <span>
-                            Every {reminder.intervalValue} {reminder.intervalUnit}
-                            {" · "}
-                            {nextRunLabel(reminder)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                  <div className="dashboard-card-footer">
+                    <p>Sample events. Calendar integration is coming soon.</p>
                   </div>
-                </div>
-
+                </section>
               </div>
             </>
           )}
